@@ -14,7 +14,7 @@
 
 В `apps/web/Dockerfile` добавлен production-образ:
 
-- stage `node:22-alpine` выполняет `npm install && npm run build`;
+- stage `node:22-alpine` выполняет `npm install && npm run build:bundle` (проверка TypeScript и сборка Vite); тесты выполняются перед отправкой коммита через корневой `npm run build`;
 - runtime `nginx:1.27-alpine` отдаёт `dist`;
 - публичные маршруты `/` и `/blog/...` проксируются на backend для HTML с текстом и метаданными в первом ответе;
 - SPA fallback: прямой заход на `/app/...` возвращает `index.html`;
@@ -155,7 +155,7 @@ server {
 
 1. **Static site** (или аналог):  
    - Корень репозитория или подкаталог **`apps/web`**.  
-   - Команда сборки: `npm install && npm run build`.  
+   - Команда сборки образа: `npm install && npm run build:bundle`. Полная проверка с тестами: `npm run build` в корне репозитория.
    - Публикуемая папка: **`dist`**.
 
 2. Если Coolify позволяет добавить **маршруты / прокси** для `/`, `/blog/...` и `/api` на внутренний сервис backend — включите их и укажите URL контейнера/сервиса API (порт 8080). Путь `/app/...` остаётся на статике.

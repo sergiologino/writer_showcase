@@ -1,9 +1,11 @@
 package io.altacod.publisher.post;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -13,6 +15,12 @@ import java.util.Optional;
 public interface PostRepository extends JpaRepository<PostEntity, Long> {
 
     Optional<PostEntity> findByIdAndWorkspaceId(Long id, Long workspaceId);
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from PostEntity p where p.id = :id and p.workspace.id = :workspaceId")
+    Optional<PostEntity> findByIdAndWorkspaceIdForUpdate(@Param("id") Long id, @Param("workspaceId") Long workspaceId);
+
+    Optional<PostEntity> findByWorkspaceIdAndLocalId(Long workspaceId, String localId);
 
     /** Lowercase LIKE pattern with {@code %} wildcards, or {@code null} to skip text filter (avoids PG {@code lower(bytea)} from Hibernate concat). */
     @Query("""

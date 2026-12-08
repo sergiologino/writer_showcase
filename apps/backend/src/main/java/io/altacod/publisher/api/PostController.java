@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -38,9 +39,10 @@ public class PostController {
     public PostResponse create(
             @ActiveWorkspace Long workspaceId,
             @AuthenticationPrincipal SecurityUserPrincipal principal,
+            @RequestHeader(name = "X-Local-Post-Id", required = false) String localId,
             @Valid @RequestBody PostPayload payload
     ) {
-        return postService.create(workspaceId, principal.getId(), payload);
+        return postService.create(workspaceId, principal.getId(), localId, payload);
     }
 
     @GetMapping
@@ -62,9 +64,10 @@ public class PostController {
     public PostResponse update(
             @ActiveWorkspace Long workspaceId,
             @PathVariable Long id,
+            @RequestHeader(name = "X-Post-Revision", required = false) Long contentRevision,
             @Valid @RequestBody PostPayload payload
     ) {
-        return postService.update(workspaceId, id, payload);
+        return postService.update(workspaceId, id, contentRevision, payload);
     }
 
     @PatchMapping("/{id}/unpublish")

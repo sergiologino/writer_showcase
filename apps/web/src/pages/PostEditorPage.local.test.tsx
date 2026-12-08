@@ -4,8 +4,8 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { studioInvoke } from '../api/aiStudio'
 import { uploadMedia } from '../api/media'
-import { createPost } from '../api/posts'
-import { choosePostFolder, ensurePostFolderWriteAccess, saveLocalPost, saveSelectedMedia } from '../lib/localPosts'
+import { createPost, fetchPost, updatePost } from '../api/posts'
+import { acceptServerPost, archiveServerConflict, cacheServerPost, choosePostFolder, completeLocalSync, ensurePostFolderWriteAccess, loadLocalPost, saveLocalPost, saveSelectedMedia } from '../lib/localPosts'
 import { PostEditorPage } from './PostEditorPage'
 
 vi.mock('../api/categories', () => ({ fetchCategories: vi.fn().mockResolvedValue([]), createCategory: vi.fn() }))
@@ -17,10 +17,15 @@ vi.mock('../components/LocalMediaThumb', () => ({ LocalMediaThumb: () => <span>�
 vi.mock('../lib/localPosts', () => ({
   localPostKey: (workspace: string, id: number | string) => `${workspace}:${id}`,
   getPostFolder: vi.fn().mockResolvedValue(undefined),
+  archiveServerConflict: vi.fn().mockResolvedValue(undefined),
+  acceptServerPost: vi.fn(),
+  cacheServerPost: vi.fn().mockResolvedValue(false),
   loadLocalPost: vi.fn().mockResolvedValue(undefined),
+  publicationFromResponse: vi.fn().mockReturnValue({ publishedAt: null, publicUrl: null, channels: [] }),
   saveLocalPost: vi.fn(),
   saveSelectedMedia: vi.fn(),
-  bindServerId: vi.fn(),
+  completeLocalSync: vi.fn(),
+  setLocalSyncProblem: vi.fn(),
   choosePostFolder: vi.fn(),
   ensurePostFolderWriteAccess: vi.fn(),
   folderPickerAvailable: vi.fn().mockReturnValue(true),
@@ -29,9 +34,11 @@ vi.mock('../lib/localPosts', () => ({
 describe('local-first save in the editor', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.mocked(loadLocalPost).mockResolvedValue(undefined)
+    vi.mocked(completeLocalSync).mockResolvedValue({ syncState: 'synced' } as Awaited<ReturnType<typeof completeLocalSync>>)
     localStorage.setItem('workspaceId', '1')
   })
-  afterEach(() => vi.unstubAllGlobals())
+  afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
   it('does not send a post to the API when the local source cannot be written', async () => {
     vi.mocked(saveLocalPost).mockRejectedValue(new Error('Нет доступа к папке'))
@@ -65,6 +72,78 @@ describe('local-first save in the editor', () => {
     await waitFor(() => expect(createPost).toHaveBeenCalledTimes(1))
     expect(vi.mocked(saveLocalPost).mock.invocationCallOrder[0])
       .toBeLessThan(vi.mocked(createPost).mock.invocationCallOrder[0])
+    const saved = vi.mocked(saveLocalPost).mock.calls[0][0]
+    expect(createPost).toHaveBeenCalledWith(expect.any(Object), saved.localId)
+  })
+
+  it('keeps a conflicting local edit visible and asks before replacing the server version', async () => {
+    const server: Awaited<ReturnType<typeof fetchPost>> = {
+      id: 7, localId: 'stable-local-id', contentRevision: 2,
+      title: 'Версия сервера', slug: 'post', excerpt: '', bodySource: 'Серверный текст', bodyHtml: '<p>Серверный текст</p>',
+      status: 'DRAFT', visibility: 'PRIVATE', categoryId: null, media: [], updatedAt: '2026-12-08T12:00:00Z',
+      createdAt: '2026-12-08T10:00:00Z', publishedAt: null, tags: [], outbound: [],
+      scheduleMissed: false, lateScheduleReleased: true, channelSyndicationBlocked: false,
+      socialPublishEnabled: false, publishChannelTypes: [], aiGenerated: false, aiTokensTotal: 0, scheduledPublishAt: null,
+    }
+    vi.mocked(fetchPost).mockResolvedValue(server)
+    vi.mocked(loadLocalPost).mockResolvedValue({
+      key: '1:7', localId: 'stable-local-id', serverId: 7, serverRevision: 1,
+      savedAt: '2026-12-08T11:00:00Z', syncState: 'conflict', syncError: 'Разные редакции',
+      payload: {
+        title: 'Локальная версия', slug: 'post', excerpt: '', bodySource: 'Локальный текст', bodyHtml: '<p>Локальный текст</p>',
+        status: 'DRAFT', visibility: 'PRIVATE', categoryId: null, tagIds: [], aiGenerated: false,
+        mediaAssetIds: [], socialPublishEnabled: false, publishChannels: null, scheduledPublishAt: null,
+      },
+    })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/app/posts/7']}><Routes>
+        <Route path="/app/posts/:id" element={<PostEditorPage />} />
+      </Routes></MemoryRouter>
+    </QueryClientProvider>)
+    expect(await screen.findByDisplayValue('Локальный текст')).toBeInTheDocument()
+    expect(screen.getByText('Посмотреть серверную редакцию')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ }))
+    await waitFor(() => expect(confirm).toHaveBeenCalled())
+    expect(updatePost).not.toHaveBeenCalled()
+    expect(cacheServerPost).not.toHaveBeenCalled()
+    expect(archiveServerConflict).toHaveBeenCalledWith(expect.objectContaining({ syncState: 'conflict' }), server)
+    confirm.mockRestore()
+    vi.mocked(acceptServerPost).mockResolvedValue({
+      key: '1:7', localId: 'stable-local-id', serverId: 7, serverRevision: 2,
+      savedAt: server.updatedAt, syncState: 'synced',
+      payload: {
+        title: server.title, slug: server.slug, excerpt: '', bodySource: server.bodySource ?? '',
+        bodyHtml: server.bodyHtml ?? '', status: 'DRAFT', visibility: 'PRIVATE', categoryId: null,
+        tagIds: [], aiGenerated: false, mediaAssetIds: [], socialPublishEnabled: false,
+      }, media: [],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Принять серверную редакцию' }))
+    await waitFor(() => expect(acceptServerPost).toHaveBeenCalledWith('1', server, undefined))
+    expect(await screen.findByDisplayValue('Серверный текст')).toBeInTheDocument()
+    expect(screen.getByText(/Прежняя локальная версия сохранена/)).toBeInTheDocument()
+  })
+
+  it('caches a server post when it is first opened on this device', async () => {
+    const server = {
+      id: 9, localId: 'shared-uuid', contentRevision: 2, title: 'Удалённая статья',
+      slug: 'remote', excerpt: '', bodySource: 'Текст', bodyHtml: '<p>Текст</p>',
+      status: 'DRAFT', visibility: 'PRIVATE', categoryId: null, media: [],
+      updatedAt: '2026-12-08T12:00:00Z', createdAt: '2026-12-08T10:00:00Z',
+      publishedAt: null, tags: [], outbound: [], scheduleMissed: false, lateScheduleReleased: true,
+      channelSyndicationBlocked: false, socialPublishEnabled: false, publishChannelTypes: [],
+      aiGenerated: false, aiTokensTotal: 0, scheduledPublishAt: null,
+    } as Awaited<ReturnType<typeof fetchPost>>
+    vi.mocked(fetchPost).mockResolvedValue(server)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/app/posts/9']}><Routes>
+        <Route path="/app/posts/:id" element={<PostEditorPage />} />
+      </Routes></MemoryRouter>
+    </QueryClientProvider>)
+    await waitFor(() => expect(cacheServerPost).toHaveBeenCalledWith('1', server, undefined))
+    expect(screen.getByDisplayValue('Текст')).toBeInTheDocument()
   })
 
   it('previews the HTML that will be saved when manual HTML is enabled', async () => {

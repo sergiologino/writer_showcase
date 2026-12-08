@@ -54,6 +54,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -103,8 +104,25 @@ public class PostService {
 
     @Transactional
     public PostResponse create(Long workspaceId, Long authorId, PostPayload payload) {
-        WorkspaceEntity workspace = workspaceRepository.findById(workspaceId)
+        return create(workspaceId, authorId, null, payload);
+    }
+
+    @Transactional
+    public PostResponse create(Long workspaceId, Long authorId, String localId, PostPayload payload) {
+        String normalizedLocalId = normalizeLocalId(localId);
+        WorkspaceEntity workspace = (normalizedLocalId == null
+                ? workspaceRepository.findById(workspaceId)
+                : workspaceRepository.findByIdForPostCreate(workspaceId))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Workspace not found"));
+        if (normalizedLocalId != null) {
+            var existing = postRepository.findByWorkspaceIdAndLocalId(workspaceId, normalizedLocalId);
+            if (existing.isPresent()) {
+                if (!existing.get().getAuthor().getId().equals(authorId)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "Local post ID belongs to another author");
+                }
+                return toResponse(existing.get());
+            }
+        }
         UserEntity author = userRepository.findById(authorId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
@@ -125,6 +143,7 @@ public class PostService {
                 Boolean.TRUE.equals(payload.aiGenerated()),
                 now
         );
+        post.setLocalId(normalizedLocalId);
         if (publishedAt != null) {
             post.setPublishedAt(publishedAt);
         }
@@ -144,6 +163,19 @@ public class PostService {
             eventPublisher.publishEvent(new PostPublishedEvent(post.getId()));
         }
         return toResponse(post);
+    }
+
+    private String normalizeLocalId(String localId) {
+        if (localId == null) return null;
+        try {
+            String normalized = UUID.fromString(localId).toString();
+            if (!normalized.equals(localId.toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException("Noncanonical UUID");
+            }
+            return normalized;
+        } catch (IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid local post ID");
+        }
     }
 
     @Transactional(readOnly = true)
@@ -195,9 +227,12 @@ public class PostService {
     }
 
     @Transactional
-    public PostResponse update(Long workspaceId, Long id, PostPayload payload) {
-        PostEntity post = postRepository.findByIdAndWorkspaceId(id, workspaceId)
+    public PostResponse update(Long workspaceId, Long id, Long expectedRevision, PostPayload payload) {
+        PostEntity post = postRepository.findByIdAndWorkspaceIdForUpdate(id, workspaceId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
+        if (expectedRevision != null && post.getContentRevision() != expectedRevision) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Post changed on another device");
+        }
         PostStatus previous = post.getStatus();
         String prevTitle = post.getTitle();
         String prevExcerpt = post.getExcerpt();
@@ -261,7 +296,7 @@ public class PostService {
 
     @Transactional
     public PostResponse unpublish(Long workspaceId, Long authorId, Long id) {
-        PostEntity post = postRepository.findByIdAndWorkspaceId(id, workspaceId)
+        PostEntity post = postRepository.findByIdAndWorkspaceIdForUpdate(id, workspaceId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Post not found"));
         if (!post.getAuthor().getId().equals(authorId)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only the author can unpublish this post");
@@ -506,7 +541,9 @@ public class PostService {
                 post.isSocialPublishEnabled(),
                 post.getAiTokensTotal(),
                 publishChannelTypes,
-                outbound
+                outbound,
+                post.getLocalId(),
+                post.getContentRevision()
         );
     }
 

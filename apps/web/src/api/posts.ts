@@ -42,16 +42,18 @@ export interface PostPayload {
   scheduledPublishAt?: string | null
 }
 
-export function createPost(payload: PostPayload): Promise<PostResponse> {
+export function createPost(payload: PostPayload, localId?: string): Promise<PostResponse> {
   return apiFetch<PostResponse>('/api/posts', {
     method: 'POST',
+    headers: localId ? { 'X-Local-Post-Id': localId } : undefined,
     body: JSON.stringify(payload),
   })
 }
 
-export function updatePost(id: number, payload: PostPayload): Promise<PostResponse> {
+export function updatePost(id: number, payload: PostPayload, contentRevision?: number | null): Promise<PostResponse> {
   return apiFetch<PostResponse>(`/api/posts/${id}`, {
     method: 'PUT',
+    headers: contentRevision == null ? undefined : { 'X-Post-Revision': String(contentRevision) },
     body: JSON.stringify(payload),
   })
 }

@@ -5,6 +5,7 @@ import { useForm, useWatch } from 'react-hook-form'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { z } from 'zod'
 import { fetchWorkspaceChannels } from '../api/channels'
+import { ApiError } from '../api/client'
 import { createCategory, fetchCategories } from '../api/categories'
 import { uploadMedia } from '../api/media'
 import { createPost, fetchPost, updatePost, type PostPayload } from '../api/posts'
@@ -17,9 +18,10 @@ import { Seo } from '../components/Seo'
 import { channelFullName, deliveryStatusLabel, deliveryStatusTone } from '../lib/channelPublish'
 import { articleHtmlForPublication, articleSourceToHtml } from '../lib/articleHtml'
 import {
-  bindServerId, choosePostFolder, ensurePostFolderWriteAccess, folderPickerAvailable, getPostFolder,
+  acceptServerPost, archiveServerConflict, cacheServerPost, choosePostFolder, completeLocalSync,
+  ensurePostFolderWriteAccess, folderPickerAvailable, getPostFolder,
   loadLocalPost, localPostKey, publicationFromResponse, readLocalMedia,
-  saveLocalPost, saveSelectedMedia, type LocalMedia, type LocalPost, type LocalPublication,
+  saveLocalPost, saveSelectedMedia, setLocalSyncProblem, type LocalMedia, type LocalPost, type LocalPublication,
 } from '../lib/localPosts'
 
 function instantToDatetimeLocalValue(iso: string | null | undefined): string {
@@ -108,12 +110,16 @@ export function PostEditorPage() {
   const [folderName, setFolderName] = useState<string | null>(null)
   const [localMessage, setLocalMessage] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
+  const [syncConflict, setSyncConflict] = useState(false)
+  const [resolvingConflict, setResolvingConflict] = useState(false)
   const localIdRef = useRef<string>(localRouteId ?? crypto.randomUUID())
   const localLoadedRef = useRef(false)
   const localInitializedRef = useRef(false)
   const localPublishChannelsRef = useRef<ChannelType[] | null>(null)
   const localPublicationRef = useRef<LocalPublication | undefined>(undefined)
+  const serverRevisionRef = useRef<number | null>(null)
   const localSaveQueue = useRef<Promise<void>>(Promise.resolve())
+  const mediaDirtyRef = useRef(false)
   const workspaceId = localStorage.getItem('workspaceId') ?? 'default'
   const routeKey = `${workspaceId}:${id ?? 'new'}`
   const previousRouteRef = useRef(routeKey)
@@ -123,9 +129,13 @@ export function PostEditorPage() {
     localLoadedRef.current = false
     localPublishChannelsRef.current = null
     localPublicationRef.current = undefined
+    serverRevisionRef.current = null
+    mediaDirtyRef.current = false
     if (id === 'new' || localRouteId) localIdRef.current = localRouteId ?? crypto.randomUUID()
   }
   const localKey = localPostKey(workspaceId, isNew ? localIdRef.current : Number(id))
+
+  useEffect(() => setSyncConflict(false), [routeKey])
 
   const enabledWorkspaceChannels = useMemo(
     () => (channelsQ.data ?? []).filter((c) => c.enabled),
@@ -164,6 +174,7 @@ export function PostEditorPage() {
       const slug = me?.workspaces.find((workspace) => String(workspace.id) === workspaceId)?.slug
         ?? me?.workspaces[0]?.slug
       localPublicationRef.current = publicationFromResponse(ed, slug)
+      serverRevisionRef.current = ed.contentRevision ?? null
       const gen = articleSourceToHtml(ed.bodySource ?? '').trim()
       const stor = (ed.bodyHtml ?? '').trim()
       setHtmlAdvancedOpen(stor.length > 0 && stor !== gen)
@@ -180,8 +191,10 @@ export function PostEditorPage() {
         const [local, folder] = await Promise.all([loadLocalPost(localKey), getPostFolder()])
         if (cancelled) return
         setFolderName(folder?.name ?? null)
-        if (local && (isNew || !existing.data || local.savedAt > existing.data.updatedAt)) {
+        if (local && (isNew || !existing.data || local.syncState === 'pending' ||
+          local.syncState === 'conflict' || local.savedAt > existing.data.updatedAt)) {
           localIdRef.current = local.localId
+          serverRevisionRef.current = local.serverRevision ?? existing.data?.contentRevision ?? null
           localLoadedRef.current = true
           const p = local.payload
           form.reset({
@@ -210,9 +223,36 @@ export function PostEditorPage() {
           }
           setHtmlAdvancedOpen(!!p.bodyHtml.trim() && p.bodyHtml.trim() !== articleSourceToHtml(p.bodySource).trim())
           setLocalMessage('Восстановлена локальная версия материала.')
+          if (local.syncState === 'conflict') {
+            setSyncConflict(true)
+            setLocalError(local.syncError || 'На сервере есть другая редакция. Локальный исходник сохранён.')
+            if (existing.data) {
+              try { await archiveServerConflict(local, existing.data) } catch {
+                if (!cancelled) setLocalError('Конфликт: серверную редакцию с медиа пока не удалось сохранить в архив. Проверьте папку.')
+              }
+            }
+          }
         } else if (local) {
           localIdRef.current = local.localId
+          serverRevisionRef.current = existing.data?.contentRevision ?? local.serverRevision ?? null
+        } else if (existing.data?.localId) {
+          localIdRef.current = existing.data.localId
+          serverRevisionRef.current = existing.data.contentRevision ?? null
         }
+        if (existing.data && !localLoadedRef.current) {
+          const me = qc.getQueryData<MeResponse>(['me'])
+          const slug = me?.workspaces.find((workspace) => String(workspace.id) === workspaceId)?.slug
+            ?? me?.workspaces[0]?.slug
+          try {
+            const cached = await cacheServerPost(workspaceId, existing.data, slug)
+            if (!cached && !local && !cancelled) {
+              setLocalError('Серверный материал пока не сохранён на этом устройстве. Проверьте доступ к папке материалов.')
+            }
+          } catch {
+            if (!cancelled) setLocalError('Не удалось сохранить серверный материал с медиа в локальную папку.')
+          }
+        }
+        if (cancelled) return
         localInitializedRef.current = true
       } catch {
         if (!cancelled) setLocalError('Локальная база недоступна. Проверьте настройки браузера.')
@@ -315,6 +355,8 @@ export function PostEditorPage() {
     const post: LocalPost = {
       key: localKey, localId: localIdRef.current, serverId: isNew ? null : Number(id),
       savedAt: new Date().toISOString(), payload,
+      serverRevision: serverRevisionRef.current,
+      editId: crypto.randomUUID(), syncState: 'pending', syncError: null,
       media: rows.map(({ fileName, mimeType, serverId, originalName }) => ({
         fileName, mimeType, serverId, originalName,
       })),
@@ -327,19 +369,20 @@ export function PostEditorPage() {
 
   useEffect(() => {
     if (!localInitializedRef.current) return
+    if (!form.formState.isDirty && !mediaDirtyRef.current) return
     const values = watchedValues as FormValues
     if (!values.title?.trim() && !values.bodySource?.trim() && mediaItems.length === 0) return
     const timer = window.setTimeout(() => {
       void persistLocal(buildPayload(values)).then(() => {
         setLocalError(null)
-        setLocalMessage('Локальная копия сохранена.')
+        setLocalMessage('Локальная копия сохранена. Черновик ожидает синхронизации.')
         if (id === 'new') navigate(`/app/posts/local-${localIdRef.current}`, { replace: true })
       }).catch((error: unknown) => {
         setLocalError(error instanceof Error ? error.message : 'Не удалось сохранить локальную копию.')
       })
     }, 900)
     return () => window.clearTimeout(timer)
-  }, [watchedValues, buildPayload, persistLocal, mediaItems.length, id, navigate])
+  }, [watchedValues, buildPayload, persistLocal, mediaItems, id, navigate, form.formState.isDirty])
 
   const mutation = useMutation({
     mutationFn: async (values: FormValues) => {
@@ -359,25 +402,60 @@ export function PostEditorPage() {
         payload = { ...payload, mediaAssetIds: uploadedRows.map((row) => row.id).filter((mediaId): mediaId is number => mediaId !== null) }
         local = await persistLocal(payload, uploadedRows)
       }
-      const post = isNew ? await createPost(payload) : await updatePost(Number(id), payload)
+      let post
+      try {
+        post = isNew ? await createPost(payload, localIdRef.current)
+          : await updatePost(Number(id), payload, serverRevisionRef.current)
+      } catch (error) {
+        const conflict = error instanceof ApiError && error.status === 409
+        const permanent = error instanceof ApiError && error.status >= 400 && error.status < 500
+          && error.status !== 401 && error.status !== 403
+        let message = conflict ? 'На сервере есть другая редакция. Локальная копия сохранена; автоматическая отправка остановлена.'
+          : permanent ? 'Сервер отклонил материал. Исправьте его перед повторной отправкой.'
+            : 'Не удалось отправить. Локальная копия ждёт восстановления связи.'
+        try { await setLocalSyncProblem(local, permanent ? 'conflict' : 'pending', message) } catch { /* исходник уже записан */ }
+        if (conflict && !isNew) {
+          try {
+            const latest = await fetchPost(Number(id))
+            await archiveServerConflict(local, latest)
+            qc.setQueryData(['post', id], latest)
+          } catch {
+            message += ' Серверную копию пока не удалось сохранить в локальный архив.'
+          }
+        }
+        if (permanent) setSyncConflict(true)
+        setLocalError(message)
+        throw error
+      }
+      serverRevisionRef.current = post.contentRevision ?? null
       const me = qc.getQueryData<MeResponse>(['me'])
       const slug = me?.workspaces.find((workspace) => String(workspace.id) === workspaceId)?.slug
         ?? me?.workspaces[0]?.slug
       localPublicationRef.current = publicationFromResponse(post, slug)
-      if (isNew) {
-        try {
-          await bindServerId(local, post.id)
-          await saveLocalPost({ ...local, key: localPostKey(workspaceId, post.id), serverId: post.id,
-            publication: localPublicationRef.current })
-        } catch {
-          setLocalError('Пост отправлен на сервер, но связь с локальной копией не обновилась.')
+      let syncConflict = false
+      let serverCopyArchived = true
+      try {
+        const reconciled = await completeLocalSync(local, post, slug)
+        syncConflict = reconciled.syncState === 'conflict'
+        if (syncConflict) {
+          try { await archiveServerConflict(reconciled, post) } catch { serverCopyArchived = false }
         }
-      } else {
-        try {
-          await saveLocalPost({ ...local, publication: localPublicationRef.current })
-        } catch {
-          setLocalError('Пост отправлен на сервер, но параметры локальной публикации не обновились.')
+        if (!syncConflict) {
+          setSyncConflict(false)
+          setLocalMessage('Материал синхронизирован с сервером.')
+          setLocalError(null)
         }
+      } catch {
+        setLocalError('Пост отправлен на сервер, но локальные параметры не обновились. Проверьте доступ к папке.')
+      }
+      if (syncConflict) {
+        const message = serverCopyArchived
+          ? 'Сервер хранит другую редакцию. Обе версии сохранены; сравните их перед отправкой.'
+          : 'Сервер хранит другую редакцию. Локальный исходник сохранён, но серверную копию с медиа пока не удалось записать в папку.'
+        setSyncConflict(true)
+        setLocalError(message)
+        if (isNew) return post
+        throw new Error(message)
       }
       return post
     },
@@ -389,6 +467,43 @@ export function PostEditorPage() {
       navigate(`/app/posts/${post.id}`)
     },
   })
+
+  const useServerVersion = async () => {
+    if (isNew) return
+    setResolvingConflict(true)
+    try {
+      const latest = await fetchPost(Number(id))
+      const me = qc.getQueryData<MeResponse>(['me'])
+      const slug = me?.workspaces.find((workspace) => String(workspace.id) === workspaceId)?.slug
+        ?? me?.workspaces[0]?.slug
+      const accepted = await acceptServerPost(workspaceId, latest, slug)
+      qc.setQueryData(['post', id], latest)
+      form.reset({
+        title: latest.title, slug: latest.slug, excerpt: latest.excerpt ?? '',
+        bodySource: latest.bodySource ?? '', bodyHtml: latest.bodyHtml ?? '',
+        visibility: latest.visibility, status: latest.status, categoryId: latest.categoryId,
+      })
+      setMediaItems(accepted.media?.map((item) => ({ ...item, id: item.serverId })) ?? [])
+      setScheduledLocal(instantToDatetimeLocalValue(latest.scheduledPublishAt))
+      setSocialPublish(latest.socialPublishEnabled)
+      setChannelOn(Object.fromEntries((channelsQ.data ?? []).filter((channel) => channel.enabled).map((channel) => [
+        channel.channelType, !latest.publishChannelTypes.length || latest.publishChannelTypes.includes(channel.channelType),
+      ])))
+      setHtmlAdvancedOpen(!!latest.bodyHtml?.trim() &&
+        latest.bodyHtml.trim() !== articleSourceToHtml(latest.bodySource ?? '').trim())
+      setAiGeneratedOverride(null)
+      serverRevisionRef.current = latest.contentRevision
+      localPublicationRef.current = accepted.publication
+      mediaDirtyRef.current = false
+      setSyncConflict(false)
+      setLocalError(null)
+      setLocalMessage('Серверная редакция принята. Прежняя локальная версия сохранена в папке conflicts.')
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : 'Не удалось сохранить обе редакции в локальную папку.')
+    } finally {
+      setResolvingConflict(false)
+    }
+  }
 
   const manualPreview = htmlAdvancedOpen && !!bodyHtmlWatch?.trim()
   const previewHtml = useMemo(
@@ -465,6 +580,7 @@ export function PostEditorPage() {
           try {
             const localMedia = await saveSelectedMedia(localIdRef.current, file)
             const row: MediaRow = { ...localMedia, id: null }
+            mediaDirtyRef.current = true
             setMediaItems((prev) => [...prev, row])
             setAiGeneratedOverride(true)
             try {
@@ -472,7 +588,7 @@ export function PostEditorPage() {
               setMediaItems((prev) => prev.map((item) => item.fileName === row.fileName
                 ? { ...row, id: asset.id, serverId: asset.id, mimeType: asset.mimeType } : item))
             } catch {
-              setUploadErr('Изображение сохранено локально. Загрузка на сервер повторится при сохранении материала.')
+              setUploadErr('Изображение сохранено локально. Загрузка на сервер повторится при синхронизации черновика или сохранении материала.')
             }
           } finally {
             setUploadBusy(false)
@@ -485,8 +601,38 @@ export function PostEditorPage() {
       ) : (
         <form
           className="space-y-5"
-          onSubmit={form.handleSubmit((v) => mutation.mutate(v))}
+          onSubmit={form.handleSubmit(async (v) => {
+            if (syncConflict) {
+              try {
+                const local = await loadLocalPost(localKey)
+                if (!local || isNew) throw new Error('Локальная редакция не найдена.')
+                const latest = await fetchPost(Number(id))
+                await archiveServerConflict(local, latest)
+                qc.setQueryData(['post', id], latest)
+                if (!window.confirm('Серверная редакция сохранена в папке conflicts. Заменить её текущим локальным текстом и медиа?')) return
+                serverRevisionRef.current = latest.contentRevision
+              } catch (error) {
+                setLocalError(error instanceof Error ? error.message : 'Не удалось сохранить серверную редакцию в локальный архив.')
+                return
+              }
+            }
+            mutation.mutate(v)
+          })}
         >
+          {syncConflict ? <p className="ui-notice text-sm text-[var(--danger)]" role="alert">
+            Локальная и серверная редакции различаются. Проверьте обе версии, затем сохраните локальную редакцию, объедините их вручную или примите серверную. Обе версии останутся в папке материала.
+          </p> : null}
+          {syncConflict && existing.data ? <details className="ui-card p-4 text-sm">
+            <summary className="cursor-pointer font-medium">Посмотреть серверную редакцию</summary>
+            <p className="mt-3 font-medium">{existing.data.title}</p>
+            <p className="mt-1 text-[var(--muted)]">Ревизия {existing.data.contentRevision}; медиа: {existing.data.media.length}</p>
+            {existing.data.excerpt ? <p className="mt-2">{existing.data.excerpt}</p> : null}
+            <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap text-xs">{existing.data.bodySource ?? ''}</pre>
+          </details> : null}
+          {syncConflict && existing.data ? <button className="ui-button-secondary" type="button"
+            disabled={resolvingConflict} onClick={() => void useServerVersion()}>
+            Принять серверную редакцию
+          </button> : null}
           {mutation.isError ? (
             <p className="ui-notice text-sm text-[var(--danger)]" role="alert">
               {mutation.error instanceof Error ? mutation.error.message : 'Не удалось сохранить материал.'}
@@ -642,13 +788,14 @@ export function PostEditorPage() {
                       const f = list[i]
                       const localMedia = await saveSelectedMedia(localIdRef.current, f)
                       let row: MediaRow = { ...localMedia, id: null }
+                      mediaDirtyRef.current = true
                       setMediaItems((prev) => [...prev, row])
                       try {
                         const asset = await uploadMedia(f)
                         row = { ...row, id: asset.id, serverId: asset.id, mimeType: asset.mimeType }
                         setMediaItems((prev) => prev.map((item) => item.fileName === row.fileName ? row : item))
                       } catch {
-                        setUploadErr('Файл сохранён локально. Загрузка на сервер повторится при сохранении материала.')
+                        setUploadErr('Файл сохранён локально. Загрузка на сервер повторится при синхронизации черновика или сохранении материала.')
                       }
                     }
                   } catch {
@@ -700,6 +847,7 @@ export function PostEditorPage() {
                           className="rounded border border-[var(--border)] px-2 py-0.5 text-xs hover:bg-[var(--surface)] disabled:opacity-40"
                           disabled={idx === 0}
                           onClick={() => {
+                            mediaDirtyRef.current = true
                             setMediaItems((prev) => {
                               const copy = [...prev]
                               ;[copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]]
@@ -715,6 +863,7 @@ export function PostEditorPage() {
                           className="rounded border border-[var(--border)] px-2 py-0.5 text-xs hover:bg-[var(--surface)] disabled:opacity-40"
                           disabled={idx >= mediaItems.length - 1}
                           onClick={() => {
+                            mediaDirtyRef.current = true
                             setMediaItems((prev) => {
                               const copy = [...prev]
                               ;[copy[idx], copy[idx + 1]] = [copy[idx + 1], copy[idx]]
@@ -729,6 +878,7 @@ export function PostEditorPage() {
                           type="button"
                           className="rounded border border-[var(--border)] px-2 py-0.5 text-xs text-[var(--danger)] hover:bg-[var(--surface)]"
                           onClick={() => {
+                            mediaDirtyRef.current = true
                             setMediaItems((prev) => prev.filter((_, i) => i !== idx))
                           }}
                         >
@@ -940,8 +1090,8 @@ export function PostEditorPage() {
           <div className="ui-notice text-sm">
             <p className="font-medium">Локальный исходник</p>
             <p className="mt-1 text-xs text-[var(--muted)]">
-              Выберите место для папки publisher. Текст, параметры публикации и вложения сохраняются в ней. При отсутствии сети медиа
-              остаются локально и будут отправлены на сервер при следующем сохранении материала.
+              Выберите место для папки publisher. Текст, параметры публикации и вложения сохраняются в ней. Черновики и медиа
+              отправляются после восстановления связи и доступа к папке; публикация требует явного сохранения.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-3">
               <button

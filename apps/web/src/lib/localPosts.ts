@@ -36,6 +36,10 @@ export interface LocalPost {
   localId: string
   serverId: number | null
   savedAt: string
+  serverRevision?: number | null
+  editId?: string
+  syncState?: 'pending' | 'synced' | 'conflict'
+  syncError?: string | null
   payload: PostPayload
   media?: LocalMedia[]
   publication?: LocalPublication
@@ -165,7 +169,7 @@ async function copyDirectory(source: DirectoryHandle, target: DirectoryHandle): 
   }
 }
 
-async function filesMatch(source: File, target: File): Promise<boolean> {
+async function filesMatch(source: Blob, target: Blob): Promise<boolean> {
   if (source.size !== target.size) return false
   const chunkSize = 1024 * 1024
   for (let offset = 0; offset < source.size; offset += chunkSize) {
@@ -380,6 +384,9 @@ export function serializeParameters(post: LocalPost): string {
     status: post.payload.status,
     visibility: post.payload.visibility,
     savedAt: post.savedAt,
+    serverRevision: post.serverRevision ?? null,
+    syncState: post.syncState ?? null,
+    syncError: post.syncError ?? null,
     publication: post.publication ?? { publishedAt: null, publicUrl: null, channels: [] },
     media: post.media ?? [],
   }, null, 2)}\n`
@@ -411,6 +418,10 @@ export function serializePost(post: LocalPost): string {
     local_id: post.localId,
     server_id: post.serverId,
     saved_at: post.savedAt,
+    server_revision: post.serverRevision ?? null,
+    edit_id: post.editId ?? null,
+    sync_state: post.syncState ?? null,
+    sync_error: post.syncError ?? null,
     title: p.title,
     slug: p.slug,
     excerpt: p.excerpt,
@@ -451,6 +462,11 @@ export function deserializePost(source: string): LocalPost {
     localId: fields.local_id,
     serverId,
     savedAt: fields.saved_at,
+    serverRevision: typeof fields.server_revision === 'number' ? fields.server_revision : null,
+    ...(typeof fields.edit_id === 'string' ? { editId: fields.edit_id } : {}),
+    ...(fields.sync_state === 'pending' || fields.sync_state === 'synced' || fields.sync_state === 'conflict'
+      ? { syncState: fields.sync_state } : {}),
+    ...(typeof fields.sync_error === 'string' ? { syncError: fields.sync_error } : {}),
     payload: {
       title: fields.title,
       slug: typeof fields.slug === 'string' ? fields.slug : '',
@@ -529,15 +545,139 @@ export async function saveLocalPost(post: LocalPost): Promise<void> {
   await write(POSTS, complete)
 }
 
-export async function bindServerId(post: LocalPost, serverId: number): Promise<void> {
-  const key = localPostKey(post.key.split(':')[0], serverId)
+/** A post opened on another device becomes a readable local source, including its media. */
+export function serverPostToLocal(workspaceId: string, response: PostResponse, workspaceSlug?: string): LocalPost {
+  const media = [...response.media].sort((a, b) => a.sortOrder - b.sortOrder).map((item) => ({
+    fileName: `server-${item.mediaAssetId}.${extension('', item.mimeType)}`,
+    mimeType: item.mimeType,
+    serverId: item.mediaAssetId,
+    originalName: null,
+  }))
+  return {
+    key: localPostKey(workspaceId, response.id), localId: response.localId ?? crypto.randomUUID(),
+    serverId: response.id, serverRevision: response.contentRevision,
+    savedAt: response.updatedAt, syncState: 'synced', syncError: null,
+    publication: publicationFromResponse(response, workspaceSlug), media,
+    payload: {
+      title: response.title, slug: response.slug, excerpt: response.excerpt ?? '',
+      bodySource: response.bodySource ?? '', bodyHtml: response.bodyHtml ?? '',
+      status: response.status, visibility: response.visibility, categoryId: response.categoryId,
+      tagIds: response.tags.map((tag) => tag.id), aiGenerated: response.aiGenerated,
+      mediaAssetIds: media.map((item) => item.serverId),
+      socialPublishEnabled: response.socialPublishEnabled,
+      publishChannels: response.publishChannelTypes,
+      scheduledPublishAt: response.scheduledPublishAt,
+    },
+  }
+}
+
+export function shouldCacheServerPost(current: LocalPost | undefined, response: PostResponse): boolean {
+  return !current || (current.syncState === 'synced' && (current.serverRevision ?? -1) < response.contentRevision)
+}
+
+export async function cacheServerPost(workspaceId: string, response: PostResponse, workspaceSlug?: string): Promise<boolean> {
+  const key = localPostKey(workspaceId, response.id)
+  const current = await loadLocalPost(key)
+  if (!shouldCacheServerPost(current, response)) return false
+  const folder = await getPostFolder()
+  if (!folder || await folder.queryPermission({ mode: 'readwrite' }) !== 'granted') return false
+  const next = serverPostToLocal(workspaceId, response, workspaceSlug)
+  if (current) next.localId = current.localId
+  // A remote copy is marked available only after every attachment is on disk.
+  const complete = await writePostArchive(folder, next)
+  await write(POSTS, complete)
+  return true
+}
+
+async function writeConflictVersion(root: DirectoryHandle, post: LocalPost, name: string, fromLocal: boolean): Promise<void> {
+  const directory = await postDirectory(root, post.localId, true)
+  const versions = await directory.getDirectoryHandle('conflicts', { create: true })
+  const version = await versions.getDirectoryHandle(name, { create: true })
+  const mediaFolder = await version.getDirectoryHandle('media', { create: true })
+  const currentMedia = fromLocal ? await directory.getDirectoryHandle('media') : null
+  for (const item of post.media ?? []) {
+    const data = fromLocal
+      ? await (await currentMedia!.getFileHandle(item.fileName)).getFile()
+      : await fetchServerMedia(item.serverId!)
+    await writeFile(mediaFolder, item.fileName, data)
+    const copied = await (await mediaFolder.getFileHandle(item.fileName)).getFile()
+    if (!await filesMatch(data, copied)) throw new Error(`Не удалось проверить архивное медиа ${item.fileName}.`)
+  }
+  await writeFile(version, 'content.md', post.payload.bodySource)
+  await writeFile(version, 'parameters.json', `${JSON.stringify({
+    ...JSON.parse(serializeParameters(post)) as Record<string, unknown>, payload: post.payload,
+  }, null, 2)}\n`)
+}
+
+/** Keep the server side of a conflict as a separate, readable version with media. */
+export async function archiveServerConflict(local: LocalPost, response: PostResponse): Promise<void> {
+  await writeServerConflictVersion(await requireFolder(), local, response)
+}
+
+export async function writeServerConflictVersion(root: DirectoryHandle, local: LocalPost, response: PostResponse): Promise<void> {
+  const remote = serverPostToLocal(local.key.split(':')[0], response)
+  remote.localId = local.localId
+  await writeConflictVersion(root, remote, `server-r${response.contentRevision}`, false)
+}
+
+export async function writeLocalConflictVersion(root: DirectoryHandle, local: LocalPost): Promise<void> {
+  await writeConflictVersion(root, local, `local-${local.editId ?? crypto.randomUUID()}`, true)
+}
+
+/** Accept the latest server version only after the local source and its media are archived. */
+export async function acceptServerPost(workspaceId: string, response: PostResponse, workspaceSlug?: string): Promise<LocalPost> {
+  const current = await loadLocalPost(localPostKey(workspaceId, response.id))
+  if (!current || current.serverId !== response.id ||
+    (current.syncState !== 'conflict' && current.syncState !== 'pending')) {
+    throw new Error('Локальная конфликтующая версия не найдена.')
+  }
+  const root = await requireFolder()
+  await writeLocalConflictVersion(root, current)
+  const next = serverPostToLocal(workspaceId, response, workspaceSlug)
+  next.localId = current.localId
+  const complete = await writePostArchive(root, next)
+  await write(POSTS, complete)
+  return complete
+}
+
+/** Merge a server acknowledgement with the newest local edit, including an edit made during the request. */
+export async function completeLocalSync(sent: LocalPost, response: PostResponse, workspaceSlug?: string): Promise<LocalPost> {
+  const key = localPostKey(sent.key.split(':')[0], response.id)
+  const sameServerContent = response.title === sent.payload.title.trim()
+    && (response.bodySource ?? '') === sent.payload.bodySource
+    && (response.bodyHtml ?? '') === sent.payload.bodyHtml
+    && (response.excerpt ?? '') === sent.payload.excerpt
+    && response.status === sent.payload.status && response.visibility === sent.payload.visibility
   const db = await openDatabase()
+  let next: LocalPost = { ...sent, key, serverId: response.id }
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(POSTS, 'readwrite')
       const store = tx.objectStore(POSTS)
-      store.delete(post.key)
-      store.put({ ...post, key, serverId })
+      const sourceRequest = store.get(sent.key)
+      const targetRequest = key === sent.key ? null : store.get(key)
+      let sourceReady = false
+      let targetReady = targetRequest === null
+      let source: LocalPost | undefined
+      let target: LocalPost | undefined
+      const merge = () => {
+        if (!sourceReady || !targetReady) return
+        const newest = [source, target, sent].filter((p): p is LocalPost => !!p)
+          .sort((a, b) => b.savedAt.localeCompare(a.savedAt))[0]
+        const sameEdit = newest.editId ? newest.editId === sent.editId : newest.savedAt === sent.savedAt
+        next = {
+          ...newest, key, serverId: response.id, serverRevision: response.contentRevision,
+          publication: publicationFromResponse(response, workspaceSlug),
+          syncState: !sameServerContent ? 'conflict' : sameEdit ? 'synced' : 'pending',
+          syncError: sameServerContent ? null : 'Сервер хранит другую редакцию. Сравните версии перед отправкой.',
+        }
+        if (sent.key !== key) store.delete(sent.key)
+        store.put(next)
+      }
+      sourceRequest.onsuccess = () => { source = sourceRequest.result as LocalPost | undefined; sourceReady = true; merge() }
+      if (targetRequest) {
+        targetRequest.onsuccess = () => { target = targetRequest.result as LocalPost | undefined; targetReady = true; merge() }
+      }
       tx.oncomplete = () => resolve()
       tx.onerror = () => reject(tx.error)
       tx.onabort = () => reject(tx.error)
@@ -545,4 +685,18 @@ export async function bindServerId(post: LocalPost, serverId: number): Promise<v
   } finally {
     db.close()
   }
+  try {
+    await writePostArchive(await requireFolder(), next)
+  } catch (error) {
+    await write(POSTS, { ...next, syncState: next.syncState === 'synced' ? 'pending' : next.syncState,
+      syncError: 'Сервер принял материал, но локальный архив не обновился. Восстановите доступ к папке.' })
+    throw error
+  }
+  return next
+}
+
+export async function setLocalSyncProblem(sent: LocalPost, state: 'pending' | 'conflict', message: string): Promise<void> {
+  const current = await loadLocalPost(sent.key)
+  if (!current || (current.editId && current.editId !== sent.editId)) return
+  await saveLocalPost({ ...current, syncState: state, syncError: message })
 }

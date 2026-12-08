@@ -1,14 +1,16 @@
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError, apiFetch, clearSession } from '../api/client'
 import type { MeResponse } from '../api/types'
 import { useEffect, useMemo } from 'react'
 import { PublisherWordmark } from './PublisherWordmark'
 import { ThemeToggleButton } from './ThemeToggleButton'
 import { UserAvatarMenu } from './UserAvatarMenu'
+import { syncPendingDrafts } from '../lib/draftSync'
 
 export function AppShell() {
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const location = useLocation()
   const isEditorRoute = location.pathname.startsWith('/app/posts/')
 
@@ -28,6 +30,21 @@ export function AppShell() {
       navigate('/login', { replace: true })
     }
   }, [me.isError, me.error, navigate])
+
+  useEffect(() => {
+    if (isEditorRoute || !me.data) return
+    const id = localStorage.getItem('workspaceId')
+    const workspace = me.data.workspaces.find((item) => String(item.id) === id)
+    if (!workspace || !id) return
+    const retry = () => {
+      void syncPendingDrafts(id, workspace.slug)
+        .then(() => qc.invalidateQueries({ queryKey: ['posts'] }))
+        .catch(() => { /* локальный исходник остаётся для следующего повтора */ })
+    }
+    retry()
+    window.addEventListener('online', retry)
+    return () => window.removeEventListener('online', retry)
+  }, [isEditorRoute, location.pathname, me.data, qc])
 
   const workspaceSlug = useMemo(() => {
     const list = me.data?.workspaces

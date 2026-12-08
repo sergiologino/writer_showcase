@@ -87,6 +87,8 @@ export interface PostOutboundInfo {
 
 export interface PostResponse {
   id: number
+  localId: string | null
+  contentRevision: number
   title: string
   slug: string
   excerpt: string | null

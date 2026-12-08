@@ -11,7 +11,7 @@ vi.mock('../api/posts', () => ({ fetchPostPage: vi.fn() }))
 vi.mock('../lib/localPosts', () => ({ listLocalPosts: vi.fn() }))
 
 const publishedPost: PostResponse = {
-  id: 8, title: 'Образ инициативы', slug: 'obraz-initsiativy',
+  id: 8, localId: null, contentRevision: 0, title: 'Образ инициативы', slug: 'obraz-initsiativy',
   status: 'PUBLISHED', visibility: 'PUBLIC', excerpt: 'Короткое описание статьи',
   bodySource: 'Текст', bodyHtml: '<p>Текст</p>', aiGenerated: false,
   categoryId: null, tags: [],

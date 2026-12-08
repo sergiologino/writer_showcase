@@ -32,6 +32,10 @@ public record PostResponse(
         long aiTokensTotal,
         /** Явно выбранные каналы; пустой список при включённой соцпубликации означает «все каналы workspace». */
         List<ChannelType> publishChannelTypes,
-        List<PostOutboundInfoDto> outbound
+        List<PostOutboundInfoDto> outbound,
+        /** Постоянный ID локального исходника; null для старых материалов. */
+        String localId,
+        /** Версия изменяемого содержимого для защиты от записи поверх другой редакции. */
+        long contentRevision
 ) {
 }

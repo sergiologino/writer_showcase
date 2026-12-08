@@ -109,14 +109,16 @@ export function FeedPage() {
 
   useEffect(() => {
     let active = true
-    void listLocalPosts(workspaceId).then((posts) => {
+    const refresh = () => { void listLocalPosts(workspaceId).then((posts) => {
       if (active) setLocalPosts(posts)
     }).catch(() => {
       if (active) setLocalError('Не удалось прочитать локальную базу материалов.')
     }).finally(() => {
       if (active) setLocalLoading(false)
-    })
-    return () => { active = false }
+    }) }
+    refresh()
+    window.addEventListener('publisher-local-sync', refresh)
+    return () => { active = false; window.removeEventListener('publisher-local-sync', refresh) }
   }, [workspaceId])
 
   const query = useQuery({
@@ -155,6 +157,12 @@ export function FeedPage() {
                     {formatDate(post.savedAt) ? ` · сохранено ${formatDate(post.savedAt)}` : ''}
                     {(post.media?.length ?? 0) > 0 ? ` · вложений: ${post.media?.length}` : ''}
                   </p>
+                  {post.syncState === 'pending' ? <p className="text-xs text-[var(--muted)]">
+                    {post.payload.status === 'DRAFT' ? 'Ожидает синхронизации' : 'Ожидает ручной публикации'}
+                  </p> : null}
+                  {post.syncState === 'conflict' ? <p className="text-xs text-[var(--danger)]" role="alert">
+                    {post.syncError || 'Синхронизация остановлена: проверьте редакцию.'}
+                  </p> : null}
                 </div>
                 <span className="ui-badge">{statusLabel[post.payload.status]}</span>
               </li>

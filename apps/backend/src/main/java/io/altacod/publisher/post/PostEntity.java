@@ -26,13 +26,22 @@ import java.util.Set;
 @Entity
 @Table(
         name = "posts",
-        uniqueConstraints = @UniqueConstraint(columnNames = {"workspace_id", "slug"})
+        uniqueConstraints = {
+                @UniqueConstraint(columnNames = {"workspace_id", "slug"}),
+                @UniqueConstraint(columnNames = {"workspace_id", "local_id"})
+        }
 )
 public class PostEntity {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    @Column(name = "local_id", length = 36)
+    private String localId;
+
+    @Column(name = "content_revision", nullable = false)
+    private long contentRevision;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "workspace_id", nullable = false)
@@ -145,6 +154,18 @@ public class PostEntity {
 
     public Long getId() {
         return id;
+    }
+
+    public String getLocalId() {
+        return localId;
+    }
+
+    public void setLocalId(String localId) {
+        this.localId = localId;
+    }
+
+    public long getContentRevision() {
+        return contentRevision;
     }
 
     public WorkspaceEntity getWorkspace() {
@@ -283,5 +304,6 @@ public class PostEntity {
         this.status = status;
         this.updatedAt = now;
         this.publishedAt = publishedAt;
+        this.contentRevision++;
     }
 }

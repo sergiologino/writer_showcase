@@ -7,7 +7,7 @@ import {
   setProfileAvatar,
   updateProfile,
 } from '../api/account'
-import { ApiError, apiFetch, resolveApiUrl } from '../api/client'
+import { ApiError, apiFetch, isTemporaryApiError, resolveApiUrl } from '../api/client'
 import { uploadMedia } from '../api/media'
 import type { MeResponse, UpdateProfilePayload } from '../api/types'
 import { AiAdminSection } from '../components/AiAdminSection'
@@ -215,6 +215,8 @@ export function ProfilePage() {
   const me = useQuery({
     queryKey: ['me'],
     queryFn: () => apiFetch<MeResponse>('/api/me'),
+    retry: false,
+    refetchInterval: (query) => isTemporaryApiError(query.state.error) ? 10_000 : false,
   })
 
   const [displayName, setDisplayName] = useState('')
@@ -252,9 +254,10 @@ export function ProfilePage() {
   }
   if (me.isError) {
     return (
-      <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-        Не удалось загрузить профиль
-      </p>
+      <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200" role="alert">
+        <p>Не удалось загрузить профиль. При временной ошибке сервера запрос повторится автоматически.</p>
+        <button type="button" className="mt-2 underline" onClick={() => void me.refetch()}>Повторить сейчас</button>
+      </div>
     )
   }
 

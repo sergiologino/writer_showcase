@@ -1,6 +1,6 @@
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ApiError, apiFetch, clearSession } from '../api/client'
+import { ApiError, apiFetch, clearSession, isTemporaryApiError } from '../api/client'
 import type { MeResponse } from '../api/types'
 import { useEffect, useMemo } from 'react'
 import { PublisherWordmark } from './PublisherWordmark'
@@ -18,6 +18,7 @@ export function AppShell() {
     queryKey: ['me'],
     queryFn: () => apiFetch<MeResponse>('/api/me'),
     retry: false,
+    refetchInterval: (query) => isTemporaryApiError(query.state.error) ? 10_000 : false,
   })
 
   useEffect(() => {

@@ -45,6 +45,10 @@ export class ApiError extends Error {
   }
 }
 
+export function isTemporaryApiError(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 500 && error.status < 600
+}
+
 async function parseJson<T>(res: Response): Promise<T> {
   const text = await res.text()
   if (!text) {

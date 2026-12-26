@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { changePostFolder, choosePostFolder, ensurePostFolderWriteAccess, postFolderStatus } from '../lib/localPosts'
+import { changePostFolder, choosePostFolder, ensurePostFolderWriteAccess, postFolderStatus, reconnectPostFolder } from '../lib/localPosts'
 import { LocalFolderSettings } from './LocalFolderSettings'
 
 vi.mock('../lib/localPosts', () => ({
@@ -9,6 +9,7 @@ vi.mock('../lib/localPosts', () => ({
   choosePostFolder: vi.fn(),
   ensurePostFolderWriteAccess: vi.fn(),
   changePostFolder: vi.fn(),
+  reconnectPostFolder: vi.fn(),
 }))
 
 describe('profile folder settings', () => {
@@ -33,5 +34,15 @@ describe('profile folder settings', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Сменить папку и перенести материалы' }))
     expect(await screen.findByText(/Старую копию браузер не смог удалить/)).toBeInTheDocument()
+  })
+
+  it('offers to reconnect a missing folder without attempting to move its contents', async () => {
+    vi.mocked(postFolderStatus).mockResolvedValueOnce({ name: 'USB', permission: 'granted', missing: true })
+      .mockResolvedValueOnce({ name: 'Archive', permission: 'granted' })
+    vi.mocked(reconnectPostFolder).mockResolvedValue('Archive')
+    render(<LocalFolderSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Указать расположение существующего архива' }))
+    expect(await screen.findByText('Папка Archive/publisher подключена.')).toBeInTheDocument()
+    expect(changePostFolder).not.toHaveBeenCalled()
   })
 })

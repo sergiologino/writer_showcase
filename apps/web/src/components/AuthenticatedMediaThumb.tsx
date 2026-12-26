@@ -76,8 +76,9 @@ export function AuthenticatedMediaThumb({ mediaId, mimeType }: Props) {
     return (
       <video
         src={objectUrl}
-        className="h-20 w-24 shrink-0 rounded border border-[var(--border)] object-cover"
-        muted
+        aria-label={`Видео #${mediaId}`}
+        className="w-40 max-w-full rounded border border-[var(--border)]"
+        controls
         playsInline
         preload="metadata"
       />

@@ -7,7 +7,8 @@ import io.altacod.publisher.api.dto.PostPayload;
 import io.altacod.publisher.api.dto.RegisterRequest;
 import io.altacod.publisher.post.PostStatus;
 import io.altacod.publisher.post.PostVisibility;
-import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +25,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest
@@ -37,8 +39,9 @@ class MediaIntegrationTest {
     @Autowired
     private ObjectMapper objectMapper;
 
-    @Test
-    void uploadAttachAndPublicFile() throws Exception {
+    @ParameterizedTest
+    @CsvSource({"pixel.png,image/png,IMAGE", "clip.mp4,video/mp4,VIDEO"})
+    void uploadAttachAndPublicFile(String filename, String mimeType, String mediaType) throws Exception {
         String email = "media-" + System.nanoTime() + "@example.com";
 
         mockMvc.perform(post("/api/auth/register")
@@ -69,14 +72,15 @@ class MediaIntegrationTest {
         MvcResult up = mockMvc.perform(multipart("/api/media")
                         .file(new MockMultipartFile(
                                 "file",
-                                "pixel.png",
-                                "image/png",
+                                filename,
+                                mimeType,
                                 new byte[]{ (byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }
                         ))
                         .header("Authorization", "Bearer " + token)
                         .header("X-Workspace-Id", String.valueOf(workspaceId)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").exists())
+                .andExpect(jsonPath("$.type").value(mediaType))
                 .andReturn();
 
         long mediaId = objectMapper.readTree(up.getResponse().getContentAsString()).get("id").asLong();
@@ -109,10 +113,20 @@ class MediaIntegrationTest {
 
         mockMvc.perform(get("/api/public/w/" + workspaceSlug + "/posts/with-media"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.media.length()").value(1));
+                .andExpect(jsonPath("$.media.length()").value(1))
+                .andExpect(jsonPath("$.media[0].mimeType").value(mimeType));
 
         mockMvc.perform(get("/api/public/w/" + workspaceSlug + "/media/" + mediaId + "/file"))
                 .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", mimeType))
                 .andExpect(r -> assertThat(r.getResponse().getContentAsByteArray().length).isPositive());
+
+        if (mimeType.startsWith("video/")) {
+            mockMvc.perform(get("/api/public/w/" + workspaceSlug + "/media/" + mediaId + "/file")
+                            .header("Range", "bytes=0-3"))
+                    .andExpect(status().isPartialContent())
+                    .andExpect(header().string("Content-Range", "bytes 0-3/8"))
+                    .andExpect(r -> assertThat(r.getResponse().getContentAsByteArray()).hasSize(4));
+        }
     }
 }

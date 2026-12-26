@@ -48,6 +48,9 @@ public class ChannelOutboundLogEntity {
     @Column(name = "next_retry_at")
     private Instant nextRetryAt;
 
+    @Column(name = "requested_delivery_at")
+    private Instant requestedDeliveryAt;
+
     @Column(name = "retryable", nullable = false)
     private boolean retryable = true;
 
@@ -121,6 +124,20 @@ public class ChannelOutboundLogEntity {
         return nextRetryAt;
     }
 
+    public Instant getRequestedDeliveryAt() {
+        return requestedDeliveryAt;
+    }
+
+    public void scheduleDelivery(Instant date, Instant now) {
+        status = ChannelDeliveryStatus.PENDING;
+        errorMessage = null;
+        attemptCount = 0;
+        retryable = true;
+        requestedDeliveryAt = date;
+        nextRetryAt = date;
+        updatedAt = now;
+    }
+
     public boolean isRetryable() {
         return retryable;
     }
@@ -151,6 +168,7 @@ public class ChannelOutboundLogEntity {
 
     public void markSent(Instant now, String externalId, String externalUrl) {
         this.status = ChannelDeliveryStatus.SENT;
+        this.requestedDeliveryAt = null;
         this.errorMessage = null;
         this.attemptCount = 0;
         this.nextRetryAt = null;

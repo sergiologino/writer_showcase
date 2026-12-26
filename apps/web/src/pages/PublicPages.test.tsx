@@ -64,7 +64,10 @@ describe('public pages', () => {
       ...summary, bodyHtml: '<p>Содержимое статьи</p>',
       category: { id: 2, name: 'Мысли', slug: 'thoughts' },
       tags: [], updatedAt: '2026-10-11T10:00:00Z',
-      media: [{ id: 3, url: '/media/3', mimeType: 'image/jpeg', altText: 'Горы', sortOrder: 0, caption: 'Вид на горы' }],
+      media: [
+        { id: 3, url: '/media/3', mimeType: 'image/jpeg', altText: 'Горы', sortOrder: 0, caption: 'Вид на горы' },
+        { id: 4, url: '/media/4', mimeType: 'video/mp4', altText: null, sortOrder: 1, caption: 'Ролик о горах' },
+      ],
     }
     vi.mocked(fetchPublicPost).mockResolvedValue(detail)
     vi.mocked(fetchPublicEngagement).mockResolvedValue({
@@ -75,6 +78,10 @@ describe('public pages', () => {
     expect(await screen.findByRole('heading', { name: 'Статья без обложки' })).toBeInTheDocument()
     expect(screen.getByText('Мысли')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Горы' })).toBeInTheDocument()
+    const video = screen.getByLabelText('Ролик о горах')
+    expect(video.tagName).toBe('VIDEO')
+    expect(video).toHaveAttribute('controls')
+    expect(video).toHaveAttribute('src', expect.stringMatching(/\/media\/4$/))
     expect(screen.getByText('Содержимое статьи')).toBeInTheDocument()
     await waitFor(() => {
       const schema = document.head.querySelector('script[type="application/ld+json"]')

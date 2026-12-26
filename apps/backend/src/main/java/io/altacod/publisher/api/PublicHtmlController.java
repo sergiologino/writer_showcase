@@ -243,12 +243,24 @@ public class PublicHtmlController {
             body.append("<p class=\"ssr-excerpt\">").append(escape(post.excerpt())).append("</p>");
         }
         for (PublicMediaDto media : post.media()) {
-            if (media.mimeType() != null && media.mimeType().startsWith("image/")) {
-                body.append("<figure class=\"ssr-media\"><img src=\"").append(escape(media.url()))
+            boolean video = media.mimeType() != null && media.mimeType().startsWith("video/");
+            boolean imageAttachment = media.mimeType() != null && media.mimeType().startsWith("image/");
+            if (video || imageAttachment) {
+                body.append("<figure class=\"ssr-media\">");
+                if (video) {
+                    body.append("<video controls playsinline preload=\"metadata\" aria-label=\"")
+                            .append(escape(StringUtils.hasText(media.caption()) ? media.caption() : "Видео к статье"))
+                            .append("\" src=\"").append(escape(media.url())).append("\"></video>");
+                } else {
+                    body.append("<img src=\"").append(escape(media.url()))
                         .append("\" alt=\"").append(escape(media.altText() == null ? "" : media.altText()))
                         .append("\" loading=\"lazy\">");
+                }
                 if (StringUtils.hasText(media.caption())) {
                     body.append("<figcaption>").append(escape(media.caption())).append("</figcaption>");
+                }
+                if (video) {
+                    body.append("<a href=\"").append(escape(media.url())).append("\">Открыть видео</a>");
                 }
                 body.append("</figure>");
             } else {

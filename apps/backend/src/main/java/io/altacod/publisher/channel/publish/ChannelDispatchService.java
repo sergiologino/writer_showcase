@@ -71,7 +71,7 @@ public class ChannelDispatchService {
     private static final String VK_API = "https://api.vk.com/method/wall.post";
     private static final String VK_GET = "https://api.vk.com/method/wall.getById";
     private static final String OK_API = "https://api.ok.ru/fb.do";
-    private static final String MAX_MESSAGES_API = "https://platform-api.max.ru/messages";
+    private static final String MAX_MESSAGES_API = "https://platform-api2.max.ru/messages";
 
     private final PostRepository postRepository;
     private final WorkspaceChannelRepository channelRepository;
@@ -113,7 +113,7 @@ public class ChannelDispatchService {
 
     @Transactional
     public void process(long postId) {
-        PostEntity post = postRepository.findById(postId).orElse(null);
+        PostEntity post = postRepository.findForDelivery(postId).orElse(null);
         if (post == null) {
             return;
         }
@@ -133,6 +133,10 @@ public class ChannelDispatchService {
         for (WorkspaceChannelEntity ch : channels) {
             try {
                 if (!shouldDeliverToChannel(post, ch.getChannelType())) {
+                    continue;
+                }
+                if (outboundLogRepository.findByPost_IdAndChannelType(postId, ch.getChannelType())
+                        .map(row -> row.getRequestedDeliveryAt() != null).orElse(false)) {
                     continue;
                 }
                 switch (ch.getChannelType()) {
@@ -166,20 +170,25 @@ public class ChannelDispatchService {
      */
     @Transactional
     public void retryOne(long postId, ChannelType type) {
-        PostEntity post = postRepository.findById(postId).orElse(null);
+        PostEntity post = postRepository.findForDelivery(postId).orElse(null);
         if (post == null) {
             return;
         }
         Instant now = Instant.now();
+        var delivery = outboundLogRepository.findByPost_IdAndChannelType(postId, type).orElse(null);
+        if (delivery == null || delivery.getNextRetryAt() == null || delivery.getNextRetryAt().isAfter(now)) {
+            return;
+        }
+        boolean requested = delivery.getRequestedDeliveryAt() != null;
         if (post.getStatus() != PostStatus.PUBLISHED || post.getVisibility() != PostVisibility.PUBLIC) {
             recordFailureTerminal(post, type, "Post no longer published as PUBLIC; retries stopped", now);
             return;
         }
-        if (!post.isSocialPublishEnabled()) {
+        if (!requested && !post.isSocialPublishEnabled()) {
             recordFailureTerminal(post, type, "Social publishing disabled for post; retries stopped", now);
             return;
         }
-        if (post.isChannelSyndicationBlocked()) {
+        if (!requested && post.isChannelSyndicationBlocked()) {
             return;
         }
         Long wsId = post.getWorkspace().getId();
@@ -188,7 +197,7 @@ public class ChannelDispatchService {
             recordFailureTerminal(post, type, "Channel disabled or not configured", now);
             return;
         }
-        if (!shouldDeliverToChannel(post, type)) {
+        if (!requested && !shouldDeliverToChannel(post, type)) {
             recordFailureTerminal(post, type, "Channel not selected for this post; retries stopped", now);
             return;
         }
@@ -650,28 +659,20 @@ public class ChannelDispatchService {
         upsertSuccess(post, ChannelType.MAX, now, extId, null);
     }
 
-    /**
-     * Официальная документация: заголовок {@code Authorization} с токеном бота; в примерах часто используется префикс
-     * {@code Bearer } (как в OpenAPI-совместимых клиентах).
-     */
-    private static String authorizationHeaderForMax(String accessToken) {
-        String t = accessToken.trim();
-        if (t.regionMatches(true, 0, "bearer ", 0, 7)) {
-            return t;
-        }
-        return "Bearer " + t;
+    static String authorizationHeaderForMax(String accessToken) {
+        return accessToken.trim().replaceFirst("(?i)^bearer\\s+", "").trim();
     }
 
     private static String describeMaxNetworkFailure(RestClientException e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof ConnectException || t instanceof ClosedChannelException) {
-                return "не удалось установить соединение с platform-api.max.ru:443. Проверьте исходящий HTTPS";
+                return "не удалось установить соединение с platform-api2.max.ru:443. Проверьте исходящий HTTPS";
             }
             if (t instanceof UnknownHostException) {
-                return "не удаётся разрешить имя platform-api.max.ru (DNS)";
+                return "не удаётся разрешить имя platform-api2.max.ru (DNS)";
             }
             if (t instanceof HttpTimeoutException) {
-                return "таймаут при обращении к platform-api.max.ru";
+                return "таймаут при обращении к platform-api2.max.ru";
             }
         }
         return e.getMessage() == null || e.getMessage().isBlank()

@@ -11,6 +11,7 @@ vi.mock('../api/client', async (original) => ({
   apiFetch: vi.fn(),
 }))
 vi.mock('../components/AiAdminSection', () => ({ AiAdminSection: () => null }))
+vi.mock('../components/AiModelSettings', () => ({ AiModelSettings: () => null }))
 vi.mock('../components/LocalFolderSettings', () => ({ LocalFolderSettings: () => null }))
 
 const profile: MeResponse = {

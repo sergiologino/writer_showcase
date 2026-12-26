@@ -11,6 +11,7 @@ import { ApiError, apiFetch, isTemporaryApiError, resolveApiUrl } from '../api/c
 import { uploadMedia } from '../api/media'
 import type { MeResponse, UpdateProfilePayload } from '../api/types'
 import { AiAdminSection } from '../components/AiAdminSection'
+import { AiModelSettings } from '../components/AiModelSettings'
 import { LocalFolderSettings } from '../components/LocalFolderSettings'
 import { Seo } from '../components/Seo'
 import { applyTheme, type Theme } from '../lib/theme'
@@ -398,6 +399,7 @@ export function ProfilePage() {
         </button>
       </form>
 
+      <AiModelSettings key={profile.user.id} userId={profile.user.id} />
       {profile.user.isAdmin ? <AiAdminSection /> : null}
     </div>
   )

@@ -54,7 +54,7 @@ const schema = z.object({
   bodySource: z.string().max(200_000).optional(),
   bodyHtml: z.string().max(500_000).optional(),
   visibility: z.enum(['PUBLIC', 'PRIVATE', 'UNLISTED']),
-  status: z.enum(['DRAFT', 'REVIEW', 'PUBLISHED', 'ARCHIVED']),
+  status: z.enum(['DRAFT', 'REVIEW', 'SCHEDULED', 'PUBLISHED', 'ARCHIVED']),
   categoryId: z.number().nullable().optional(),
 })
 
@@ -108,6 +108,7 @@ export function PostEditorPage() {
   const [studioMode, setStudioMode] = useState<StudioMode>('text')
   const [aiGeneratedOverride, setAiGeneratedOverride] = useState<boolean | null>(null)
   const [folderName, setFolderName] = useState<string | null>(null)
+  const [folderWritable, setFolderWritable] = useState(false)
   const [localMessage, setLocalMessage] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const [syncConflict, setSyncConflict] = useState(false)
@@ -191,6 +192,11 @@ export function PostEditorPage() {
         const [local, folder] = await Promise.all([loadLocalPost(localKey), getPostFolder()])
         if (cancelled) return
         setFolderName(folder?.name ?? null)
+        if (folder) {
+          const permission = await folder.queryPermission({ mode: 'readwrite' })
+          if (cancelled) return
+          setFolderWritable(permission === 'granted')
+        }
         if (local && (isNew || !existing.data || local.syncState === 'pending' ||
           local.syncState === 'conflict' || local.savedAt > existing.data.updatedAt)) {
           localIdRef.current = local.localId
@@ -367,26 +373,14 @@ export function PostEditorPage() {
     return next.then(() => post)
   }, [id, isNew, localKey, mediaItems])
 
-  useEffect(() => {
-    if (!localInitializedRef.current) return
-    if (!form.formState.isDirty && !mediaDirtyRef.current) return
-    const values = watchedValues as FormValues
-    if (!values.title?.trim() && !values.bodySource?.trim() && mediaItems.length === 0) return
-    const timer = window.setTimeout(() => {
-      void persistLocal(buildPayload(values)).then(() => {
-        setLocalError(null)
-        setLocalMessage('Локальная копия сохранена. Черновик ожидает синхронизации.')
-        if (id === 'new') navigate(`/app/posts/local-${localIdRef.current}`, { replace: true })
-      }).catch((error: unknown) => {
-        setLocalError(error instanceof Error ? error.message : 'Не удалось сохранить локальную копию.')
-      })
-    }, 900)
-    return () => window.clearTimeout(timer)
-  }, [watchedValues, buildPayload, persistLocal, mediaItems, id, navigate, form.formState.isDirty])
-
   const mutation = useMutation({
-    mutationFn: async (values: FormValues) => {
-      let payload = buildPayload(values)
+    mutationFn: async (intent: { values: FormValues; status: 'DRAFT' | 'PUBLISHED' | 'SCHEDULED'; date: string | null }) => {
+      let payload = {
+        ...buildPayload(intent.values),
+        status: intent.status,
+        scheduledPublishAt: intent.date,
+        visibility: intent.status === 'DRAFT' ? intent.values.visibility : 'PUBLIC' as const,
+      }
       let local = await persistLocal(payload)
       const uploadedRows = await Promise.all(mediaItems.map(async (row) => {
         if (row.id !== null) return row
@@ -461,12 +455,33 @@ export function PostEditorPage() {
     },
     onSuccess: async (post) => {
       setAiGeneratedOverride(null)
+      form.reset({ ...form.getValues(), status: post.status, visibility: post.visibility })
+      setScheduledLocal(instantToDatetimeLocalValue(post.scheduledPublishAt))
+      mediaDirtyRef.current = false
       await qc.invalidateQueries({ queryKey: ['posts'] })
       await qc.refetchQueries({ queryKey: ['posts'] })
       await qc.invalidateQueries({ queryKey: ['post', String(post.id)] })
       navigate(`/app/posts/${post.id}`)
     },
   })
+
+  useEffect(() => {
+    if (!localInitializedRef.current || mutation.isPending || form.formState.isSubmitting) return
+    if (!form.formState.isDirty && !mediaDirtyRef.current) return
+    const values = watchedValues as FormValues
+    if (!values.title?.trim() && !values.bodySource?.trim() && mediaItems.length === 0) return
+    const timer = window.setTimeout(() => {
+      void persistLocal(buildPayload(values)).then(() => {
+        setLocalError(null)
+        setLocalMessage('Локальная копия сохранена.')
+        if (id === 'new') navigate(`/app/posts/local-${localIdRef.current}`, { replace: true })
+      }).catch((error: unknown) => {
+        setLocalError(error instanceof Error ? error.message : 'Не удалось сохранить локальную копию.')
+      })
+    }, 900)
+    return () => window.clearTimeout(timer)
+  }, [watchedValues, buildPayload, persistLocal, mediaItems, id, navigate, form.formState.isDirty,
+    form.formState.isSubmitting, mutation.isPending])
 
   const useServerVersion = async () => {
     if (isNew) return
@@ -601,7 +616,18 @@ export function PostEditorPage() {
       ) : (
         <form
           className="space-y-5"
-          onSubmit={form.handleSubmit(async (v) => {
+          onSubmit={form.handleSubmit(async (v, event) => {
+            const button = (event?.nativeEvent as SubmitEvent | undefined)?.submitter as HTMLButtonElement | null
+            const status = button?.value === 'PUBLISHED' || button?.value === 'SCHEDULED' ? button.value : 'DRAFT'
+            const date = status === 'SCHEDULED' ? datetimeLocalToIso(scheduledLocal) : null
+            if (status === 'SCHEDULED' && (!date || Date.parse(date) <= Date.now())) {
+              setLocalError('Укажите будущую дату и время публикации.')
+              return
+            }
+            if (existing.data?.status === 'PUBLISHED' && status !== 'PUBLISHED'
+                && !window.confirm('Материал будет снят с публикации в блоге. Продолжить?')) return
+            if (status !== 'DRAFT' && v.visibility !== 'PUBLIC'
+                && !window.confirm('Материал станет публичным. Продолжить?')) return
             if (syncConflict) {
               try {
                 const local = await loadLocalPost(localKey)
@@ -616,7 +642,7 @@ export function PostEditorPage() {
                 return
               }
             }
-            mutation.mutate(v)
+            mutation.mutate({ values: v, status, date })
           })}
         >
           {syncConflict ? <p className="ui-notice text-sm text-[var(--danger)]" role="alert">
@@ -765,13 +791,13 @@ export function PostEditorPage() {
           <section className="space-y-3 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-muted)] p-4" aria-label="Медиа к материалу">
             <h2 className="font-editorial text-lg font-semibold">Медиа к материалу</h2>
             <p className="text-xs text-[var(--muted)]">
-              Выберите файлы с компьютера — сначала они сохраняются в папке материала. Порядок в
-              списке — как в публикации (сверху вниз). Для Telegram в канал уходят изображения из этого списка
-              (после текста поста).
+              Добавьте изображения, видео или аудио. Файлы сначала сохраняются в папке материала, а порядок в списке
+              определяет их порядок в статье. Для видео рекомендуем MP4 (H.264) или WebM, до 50 МБ на файл.
             </p>
             <input
               ref={fileInputRef}
               type="file"
+              aria-label="Файлы к материалу"
               className="hidden"
               accept="image/*,video/*,audio/*"
               multiple
@@ -784,8 +810,14 @@ export function PostEditorPage() {
                   setUploadErr(null)
                   setUploadBusy(true)
                   try {
+                    const oversizedVideos: string[] = []
+                    let uploadPending = false
                     for (let i = 0; i < list.length; i++) {
                       const f = list[i]
+                      if (f.type.startsWith('video/') && f.size > 50 * 1024 * 1024) {
+                        oversizedVideos.push(f.name)
+                        continue
+                      }
                       const localMedia = await saveSelectedMedia(localIdRef.current, f)
                       let row: MediaRow = { ...localMedia, id: null }
                       mediaDirtyRef.current = true
@@ -795,9 +827,14 @@ export function PostEditorPage() {
                         row = { ...row, id: asset.id, serverId: asset.id, mimeType: asset.mimeType }
                         setMediaItems((prev) => prev.map((item) => item.fileName === row.fileName ? row : item))
                       } catch {
-                        setUploadErr('Файл сохранён локально. Загрузка на сервер повторится при синхронизации черновика или сохранении материала.')
+                        uploadPending = true
                       }
                     }
+                    const messages = [
+                      oversizedVideos.length ? `Видео больше 50 МБ: ${oversizedVideos.join(', ')}. Выберите файл меньшего размера.` : '',
+                      uploadPending ? 'Часть файлов сохранена локально и ждёт отправки на сервер.' : '',
+                    ].filter(Boolean)
+                    setUploadErr(messages.join(' ') || null)
                   } catch {
                     setUploadErr('Не удалось сохранить файл в локальной папке. Выберите папку и повторите попытку.')
                   } finally {
@@ -814,7 +851,7 @@ export function PostEditorPage() {
                 className="ui-button ui-button--secondary"
                 onClick={() => fileInputRef.current?.click()}
               >
-                {uploadBusy ? 'Загрузка…' : 'Загрузить файлы'}
+                {uploadBusy ? 'Загрузка…' : 'Добавить фото, видео или аудио'}
               </button>
               <button
                 type="button"
@@ -839,7 +876,7 @@ export function PostEditorPage() {
                       ) : null}
                       <div className="min-w-0 flex-1 text-sm">
                         <span className="font-mono text-xs text-[var(--muted)]">{m.id ? `#${m.id}` : 'локально'}</span>
-                        <p className="truncate text-[var(--text)]">{m.mimeType ?? 'файл'}</p>
+                        <p className="truncate text-[var(--text)]">{m.originalName || m.mimeType || 'Файл'}</p>
                       </div>
                       <div className="flex shrink-0 flex-col gap-1">
                         <button
@@ -921,18 +958,14 @@ export function PostEditorPage() {
           <aside className="ui-card min-w-0 space-y-5 break-words p-4 sm:p-5" aria-label="Настройки публикации">
             <div className="border-b border-[var(--border)] pb-4">
               <h2 className="font-editorial text-xl font-semibold">Публикация</h2>
-              <p className="mt-1 text-xs text-[var(--muted)]">Статус, доступ и отправка в каналы</p>
+              {existing.data?.status === 'SCHEDULED' && existing.data.scheduledPublishAt ? (
+                <p className="mt-1 text-sm font-medium">
+                  Запланировано на {new Date(existing.data.scheduledPublishAt).toLocaleString('ru-RU')}
+                </p>
+              ) : existing.data?.status === 'PUBLISHED' ? <p className="mt-1 text-sm font-medium">Опубликован</p> : null}
+              <p className="mt-1 text-xs text-[var(--muted)]">«Опубликовать» выпускает пост в блог сейчас. «Запланировать» — в выбранное время. Для обоих действий можно выбрать каналы ниже.</p>
             </div>
             <div className="space-y-4">
-              <label className="block text-sm font-medium">
-                Статус
-                <select className="ui-field mt-1 w-full text-sm" {...form.register('status')}>
-                  <option value="DRAFT">Черновик</option>
-                  <option value="REVIEW">Review</option>
-                  <option value="PUBLISHED">Опубликован</option>
-                  <option value="ARCHIVED">Архив</option>
-                </select>
-              </label>
               <label className="block text-sm font-medium">
                 Видимость
                 <select className="ui-field mt-1 w-full text-sm" {...form.register('visibility')}>
@@ -942,7 +975,7 @@ export function PostEditorPage() {
                 </select>
               </label>
               <p className="text-xs text-[var(--muted)]">
-                Публичный блог показывает только сочетание «Опубликован» + видимость «Публичная».
+                Видимость применяется к черновику. При выпуске пост становится публичным.
               </p>
             </div>
             <label className="block text-sm font-medium">
@@ -953,11 +986,6 @@ export function PostEditorPage() {
                 value={scheduledLocal}
                 onChange={(e) => setScheduledLocal(e.target.value)}
               />
-              <span className="mt-1 block text-xs font-normal text-[var(--muted)]">
-                Необязательно. Для офлайн-редакторов: если к моменту синхронизации время уже прошло,
-                кросс-пост в каналы не пойдёт по расписанию — снимите блок правкой и сохраните
-                (см. предупреждение выше).
-              </span>
             </label>
           <div className="space-y-3 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-muted)] p-4">
             <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
@@ -1078,14 +1106,13 @@ export function PostEditorPage() {
             ) : null}
           </div>
 
-          <div className="border-t border-[var(--border)] pt-4">
-            <button
-              type="submit"
-              disabled={mutation.isPending || uploadBusy}
-              className="ui-button ui-button--accent w-full"
-            >
-              {mutation.isPending ? 'Сохранение…' : 'Сохранить'}
-            </button>
+          <div className="grid gap-2 border-t border-[var(--border)] pt-4">
+            <button type="submit" value="DRAFT" disabled={mutation.isPending || uploadBusy}
+              className="ui-button ui-button--secondary w-full">Сохранить черновик</button>
+            <button type="submit" value="PUBLISHED" disabled={mutation.isPending || uploadBusy}
+              className="ui-button ui-button--accent w-full">Опубликовать</button>
+            <button type="submit" value="SCHEDULED" disabled={mutation.isPending || uploadBusy || existing.data?.status === 'PUBLISHED'}
+              className="ui-button ui-button--secondary w-full">Запланировать</button>
           </div>
           <div className="ui-notice text-sm">
             <p className="font-medium">Локальный исходник</p>
@@ -1094,12 +1121,13 @@ export function PostEditorPage() {
               отправляются после восстановления связи и доступа к папке; публикация требует явного сохранения.
             </p>
             <div className="mt-3 flex flex-wrap items-center gap-3">
-              <button
+              {!folderWritable && <button
                 type="button"
                 className="ui-button ui-button--secondary"
                 onClick={() => {
                   void choosePostFolder().then((name) => {
                     setFolderName(name)
+                    setFolderWritable(true)
                     setLocalError(null)
                     const values = form.getValues()
                     if (values.title.trim() || (values.bodySource ?? '').trim()) {
@@ -1113,11 +1141,12 @@ export function PostEditorPage() {
                 disabled={!folderPickerAvailable()}
               >
                 {folderName ? 'Восстановить доступ' : 'Выбрать папку'}
-              </button>
+              </button>}
               <span className="text-xs text-[var(--muted)]">
                 {folderName ? `Папка: ${folderName}/publisher` : 'Папка не выбрана'}
               </span>
             </div>
+            <Link to="/app/profile" className="text-xs text-[var(--accent)] hover:underline">Настройки папки</Link>
             {!folderPickerAvailable() ? (
               <p className="mt-2 text-xs text-[var(--warning)]">Браузер не поддерживает выбор папки для записи.</p>
             ) : null}

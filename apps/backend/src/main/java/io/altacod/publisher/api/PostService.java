@@ -129,6 +129,7 @@ public class PostService {
         String slug = resolveSlug(workspaceId, payload.title(), payload.slug(), null);
         Instant now = Instant.now();
         Instant publishedAt = payload.status() == PostStatus.PUBLISHED ? now : null;
+        validateSchedule(payload, now);
 
         var post = new PostEntity(
                 workspace,
@@ -240,6 +241,7 @@ public class PostService {
         String prevHtml = post.getBodyHtml();
         String slug = resolveSlug(workspaceId, payload.title(), payload.slug(), id);
         Instant now = Instant.now();
+        validateSchedule(payload, now);
         Instant publishedAt = post.getPublishedAt();
         if (payload.status() == PostStatus.PUBLISHED) {
             if (publishedAt == null) {
@@ -260,7 +262,11 @@ public class PostService {
                 now,
                 publishedAt
         );
-        if (payload.scheduledPublishAt() != null) {
+        if (payload.status() == PostStatus.DRAFT || payload.status() == PostStatus.PUBLISHED && payload.scheduledPublishAt() == null) {
+            post.setScheduledPublishAt(null);
+            post.setScheduleMissed(false);
+            post.setLateScheduleReleased(true);
+        } else if (payload.scheduledPublishAt() != null) {
             post.setScheduledPublishAt(payload.scheduledPublishAt());
         }
         applyScheduleStateOnUpdate(
@@ -328,6 +334,62 @@ public class PostService {
             post.setScheduleMissed(false);
             post.setLateScheduleReleased(true);
         }
+    }
+
+    private static void validateSchedule(PostPayload payload, Instant now) {
+        if (payload.status() == PostStatus.SCHEDULED && (payload.visibility() != PostVisibility.PUBLIC
+                || payload.scheduledPublishAt() == null || !payload.scheduledPublishAt().isAfter(now))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите будущую дату и время публикации");
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public Page<DeliveryCandidate> channelCandidates(Long workspace, Long author, ChannelType channel, Pageable page) {
+        return postRepository.findChannelCandidates(workspace, author, channel, page)
+                .map(post -> new DeliveryCandidate(post.getId(), post.getTitle()));
+    }
+
+    @Transactional
+    public void requestChannelDelivery(Long workspace, Long author, ChannelType channel, List<DeliveryRequest> requests) {
+        if (workspaceChannelRepository.findByWorkspaceIdAndChannelType(workspace, channel)
+                .filter(WorkspaceChannelEntity::isEnabled).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Сначала включите канал");
+        }
+        Instant now = Instant.now();
+        for (var request : requests.stream().sorted(java.util.Comparator.comparing(DeliveryRequest::postId)).toList()) {
+            var post = postRepository.findByIdAndWorkspaceIdForUpdate(request.postId(), workspace)
+                    .filter(p -> p.getAuthor().getId().equals(author))
+                    .filter(p -> p.getStatus() == PostStatus.PUBLISHED && p.getVisibility() == PostVisibility.PUBLIC)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Опубликованный материал не найден"));
+            var log = channelOutboundLogRepository.findByPost_IdAndChannelType(post.getId(), channel)
+                    .orElseGet(() -> new ChannelOutboundLogEntity(post, channel, ChannelDeliveryStatus.PENDING, null, now));
+            if (log.getStatus() == ChannelDeliveryStatus.SENT || log.getRequestedDeliveryAt() != null && log.getNextRetryAt() != null) {
+                continue;
+            }
+            Instant date = request.date();
+            log.scheduleDelivery(date == null || date.isBefore(now) ? now : date, now);
+            channelOutboundLogRepository.save(log);
+        }
+    }
+
+    public record DeliveryCandidate(Long id, String title) {}
+
+    public record DeliveryRequest(@jakarta.validation.constraints.NotNull Long postId, Instant date) {}
+
+    @Transactional
+    public void publishScheduled(Long workspaceId, Long postId, Instant now) {
+        var post = postRepository.findByIdAndWorkspaceIdForUpdate(postId, workspaceId).orElse(null);
+        if (post == null || post.getStatus() != PostStatus.SCHEDULED
+                || post.getVisibility() != PostVisibility.PUBLIC || post.getScheduledPublishAt() == null
+                || post.getScheduledPublishAt().isAfter(now)) {
+            return;
+        }
+        post.updateContent(post.getTitle(), post.getSlug(), post.getExcerpt(), post.getBodySource(),
+                post.getBodyHtml(), post.getVisibility(), PostStatus.PUBLISHED, now, now);
+        post.setScheduledPublishAt(null);
+        post.setScheduleMissed(false);
+        post.setLateScheduleReleased(true);
+        eventPublisher.publishEvent(new PostPublishedEvent(post.getId()));
     }
 
     private void applyScheduleStateOnUpdate(
@@ -565,7 +627,8 @@ public class PostService {
     }
 
     private List<PostOutboundInfoDto> mergeOutbound(PostEntity post, List<ChannelOutboundLogEntity> outboundLogs) {
-        List<ChannelType> effective = effectivePublishChannels(post);
+        var effective = new java.util.LinkedHashSet<>(effectivePublishChannels(post));
+        outboundLogs.forEach(log -> effective.add(log.getChannelType()));
         if (effective.isEmpty()) {
             return List.of();
         }
@@ -611,6 +674,7 @@ public class PostService {
                 log.getChannelType(),
                 log.getStatus(),
                 log.getSentAt(),
+                log.getRequestedDeliveryAt(),
                 log.getExternalUrl(),
                 errForUi,
                 log.getMetricsFetchedAt(),

@@ -15,6 +15,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.util.List;
+import java.time.Instant;
 import java.util.UUID;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -30,6 +31,53 @@ class PostLocalIdIntegrationTest {
 
     @Autowired MockMvc mockMvc;
     @Autowired ObjectMapper objectMapper;
+    @Autowired PostService postService;
+
+    @Test
+    void scheduledArticleStaysOutOfSitemapUntilDueAndCanBeQueuedForOneChannel() throws Exception {
+        JsonNode auth = objectMapper.readTree(mockMvc.perform(post("/api/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(new RegisterRequest(
+                                "schedule-" + System.nanoTime() + "@example.com", "password-123", "Author"))))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString());
+        String authHeader = "Bearer " + auth.path("accessToken").asText();
+        long workspaceId = workspaceId(auth.path("accessToken").asText());
+        Instant due = Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).plusSeconds(3600);
+        var draft = new PostPayload("Scheduled example", "scheduled-example", "", "text", "<p>text</p>",
+                PostVisibility.PUBLIC, PostStatus.SCHEDULED, null, List.of(), false,
+                null, false, null, due);
+        var created = objectMapper.readTree(mockMvc.perform(post("/api/posts").header("Authorization", authHeader)
+                        .contentType(MediaType.APPLICATION_JSON).content(objectMapper.writeValueAsString(draft)))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.status").value("SCHEDULED"))
+                .andReturn().getResponse().getContentAsString());
+        long id = created.path("id").asLong();
+        mockMvc.perform(get("/sitemap.xml")).andExpect(status().isOk()).andExpect(result ->
+                org.assertj.core.api.Assertions.assertThat(result.getResponse().getContentAsString()).doesNotContain("/p/scheduled-example"));
+        postService.publishScheduled(workspaceId, id, due.minusSeconds(1));
+        org.assertj.core.api.Assertions.assertThat(postService.get(workspaceId, id).status()).isEqualTo(PostStatus.SCHEDULED);
+        postService.publishScheduled(workspaceId, id, due);
+        org.assertj.core.api.Assertions.assertThat(postService.get(workspaceId, id).status()).isEqualTo(PostStatus.PUBLISHED);
+        mockMvc.perform(get("/sitemap.xml")).andExpect(status().isOk()).andExpect(result ->
+                org.assertj.core.api.Assertions.assertThat(result.getResponse().getContentAsString()).contains("/p/scheduled-example"));
+
+        mockMvc.perform(put("/api/channels/MAX").header("Authorization", authHeader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of(
+                                "enabled", true, "configJson", "{\"accessToken\":\"test-token\",\"chatId\":\"1\"}"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/posts/channel-delivery/MAX").header("Authorization", authHeader))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id").value(id));
+        mockMvc.perform(post("/api/posts/channel-delivery/MAX").header("Authorization", authHeader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(java.util.Map.of("posts",
+                                List.of(java.util.Map.of("postId", id, "date", due.plusSeconds(3600)))))))
+                .andExpect(status().isNoContent());
+        mockMvc.perform(get("/api/posts/channel-delivery/MAX").header("Authorization", authHeader))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(0));
+        mockMvc.perform(get("/api/posts/{id}", id).header("Authorization", authHeader))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outbound[0].deliveryStatus").value("PENDING"))
+                .andExpect(jsonPath("$.outbound[0].requestedDeliveryAt").isNotEmpty());
+    }
 
     @Test
     void retryingCreateWithTheSameLocalIdReturnsTheOriginalPost() throws Exception {

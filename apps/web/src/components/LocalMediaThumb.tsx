@@ -26,7 +26,7 @@ export function LocalMediaThumb({ localId, fileName, mimeType }: {
     return <img src={url} alt="" className="h-20 w-24 rounded border border-[var(--border)] object-cover" />
   }
   if (mimeType?.startsWith('video/')) {
-    return <video src={url} className="h-20 w-24 rounded border border-[var(--border)] object-cover" muted playsInline preload="metadata" />
+    return <video src={url} aria-label="Локальное видео" className="w-40 max-w-full rounded border border-[var(--border)]" controls playsInline preload="metadata" />
   }
   if (mimeType?.startsWith('audio/')) return <audio src={url} controls className="w-32" />
   return <span className="text-xs text-[var(--muted)]">{mimeType ?? 'Файл'}</span>

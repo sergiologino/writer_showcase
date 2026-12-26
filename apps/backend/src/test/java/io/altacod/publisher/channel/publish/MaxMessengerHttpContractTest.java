@@ -21,8 +21,8 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 class MaxMessengerHttpContractTest {
 
     @Test
-    void postMessageUsesBearerAuthAndJsonBody() throws Exception {
-        RestClient.Builder builder = RestClient.builder().baseUrl("https://platform-api.max.ru");
+    void postMessageUsesRawTokenAndJsonBody() throws Exception {
+        RestClient.Builder builder = RestClient.builder().baseUrl("https://platform-api2.max.ru");
         MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
         String responseJson = """
                 {"message":{"id":424242,"chat_id":1}}
@@ -33,9 +33,9 @@ class MaxMessengerHttpContractTest {
         body.put("disable_link_preview", false);
         String bodyStr = objectMapper.writeValueAsString(body);
 
-        server.expect(requestTo("https://platform-api.max.ru/messages?chat_id=1"))
+        server.expect(requestTo("https://platform-api2.max.ru/messages?chat_id=1"))
                 .andExpect(method(HttpMethod.POST))
-                .andExpect(header("Authorization", "Bearer test-token-xyz"))
+                .andExpect(header("Authorization", "test-token-xyz"))
                 .andExpect(content().string(containsString("\"text\":\"hello\"")))
                 .andExpect(content().string(containsString("\"disable_link_preview\":false")))
                 .andRespond(withSuccess(responseJson, MediaType.APPLICATION_JSON));
@@ -43,7 +43,7 @@ class MaxMessengerHttpContractTest {
         RestClient client = builder.build();
         String raw = client.post()
                 .uri("/messages?chat_id=1")
-                .header("Authorization", "Bearer test-token-xyz")
+                .header("Authorization", ChannelDispatchService.authorizationHeaderForMax(" Bearer test-token-xyz "))
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(bodyStr)
                 .retrieve()

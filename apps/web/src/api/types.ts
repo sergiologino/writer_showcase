@@ -1,5 +1,5 @@
 export type PostVisibility = 'PUBLIC' | 'PRIVATE' | 'UNLISTED'
-export type PostStatus = 'DRAFT' | 'REVIEW' | 'PUBLISHED' | 'ARCHIVED'
+export type PostStatus = 'DRAFT' | 'REVIEW' | 'SCHEDULED' | 'PUBLISHED' | 'ARCHIVED'
 
 export interface TokenResponse {
   accessToken: string
@@ -75,6 +75,7 @@ export interface PostOutboundInfo {
   channelType: ChannelType
   deliveryStatus: ChannelDeliveryStatus
   sentAt?: string | null
+  requestedDeliveryAt?: string | null
   externalUrl: string | null
   lastError: string | null
   metricsFetchedAt: string | null

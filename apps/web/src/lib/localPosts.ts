@@ -60,7 +60,7 @@ interface DirectoryHandle {
   values(): AsyncIterable<{ kind: string; name: string; getFile?: () => Promise<File> }>
 }
 
-type PickerWindow = Window & { showDirectoryPicker?: () => Promise<DirectoryHandle> }
+type PickerWindow = Window & { showDirectoryPicker?: (options?: { mode: 'readwrite' }) => Promise<DirectoryHandle> }
 
 const DB_NAME = 'publisher-local-posts'
 const DB_VERSION = 1
@@ -126,7 +126,7 @@ export async function choosePostFolder(): Promise<string> {
   }
   const picker = (window as PickerWindow).showDirectoryPicker
   if (!picker) throw new Error('Выбор папки не поддерживается этим браузером.')
-  const folder = await picker()
+  const folder = await picker({ mode: 'readwrite' })
   if ((await folder.requestPermission({ mode: 'readwrite' })) !== 'granted') {
     throw new Error('Нет разрешения на запись в выбранную папку.')
   }
@@ -138,10 +138,40 @@ export async function getPostFolder(): Promise<DirectoryHandle | undefined> {
   return read<DirectoryHandle>(SETTINGS, FOLDER_KEY)
 }
 
-export async function postFolderStatus(): Promise<{ name: string | null; permission: PermissionState | null }> {
+export async function postFolderStatus(): Promise<{ name: string | null; permission: PermissionState | null; missing?: boolean }> {
   const folder = await getPostFolder()
   if (!folder) return { name: null, permission: null }
-  return { name: folder.name, permission: await folder.queryPermission({ mode: 'readwrite' }) }
+  const permission = await folder.queryPermission({ mode: 'readwrite' })
+  if (permission === 'granted') {
+    try {
+      for await (const entry of folder.values()) {
+        if (entry) break
+      }
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotFoundError') return { name: folder.name, permission, missing: true }
+      throw error
+    }
+  }
+  return { name: folder.name, permission }
+}
+
+export async function reconnectPostFolder(): Promise<string> {
+  const picker = (window as PickerWindow).showDirectoryPicker
+  if (!picker) throw new Error('Выбор папки не поддерживается этим браузером.')
+  const folder = await picker({ mode: 'readwrite' })
+  if (await folder.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+    throw new Error('Нет разрешения на запись в выбранную папку.')
+  }
+  try {
+    await folder.getDirectoryHandle('publisher')
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'NotFoundError') {
+      throw new Error('Выберите папку, в которой уже находится каталог publisher.')
+    }
+    throw error
+  }
+  await write(SETTINGS, folder, FOLDER_KEY)
+  return folder.name
 }
 
 export async function ensurePostFolderWriteAccess(): Promise<string> {
@@ -220,7 +250,7 @@ export async function changePostFolder(): Promise<{ name: string; previousRetain
   if (previous && await previous.queryPermission({ mode: 'readwrite' }) !== 'granted') {
     throw new Error('Сначала восстановите доступ к старой папке, затем повторите перенос.')
   }
-  const next = await picker()
+  const next = await picker({ mode: 'readwrite' })
   if (await next.requestPermission({ mode: 'readwrite' }) !== 'granted') {
     throw new Error('Нет разрешения на запись в новую папку.')
   }
@@ -473,7 +503,7 @@ export function deserializePost(source: string): LocalPost {
       excerpt: typeof fields.excerpt === 'string' ? fields.excerpt : '',
       bodySource: match[2].replace(/\n$/, ''),
       bodyHtml: typeof fields.body_html === 'string' ? fields.body_html : '',
-      status: fields.status === 'PUBLISHED' || fields.status === 'REVIEW' || fields.status === 'ARCHIVED'
+      status: fields.status === 'PUBLISHED' || fields.status === 'REVIEW' || fields.status === 'ARCHIVED' || fields.status === 'SCHEDULED'
         ? fields.status : 'DRAFT',
       visibility: fields.visibility === 'PRIVATE' || fields.visibility === 'UNLISTED'
         ? fields.visibility : 'PUBLIC',

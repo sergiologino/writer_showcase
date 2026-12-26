@@ -5,6 +5,7 @@ import { ApiError } from '../api/client'
 import { fetchWorkspaceChannels, upsertWorkspaceChannel } from '../api/channels'
 import type { ChannelType } from '../api/types'
 import { Seo } from '../components/Seo'
+import { ChannelDeliveryPanel } from '../components/ChannelDeliveryPanel'
 
 function displayValue(v: unknown): string {
   if (v === null || v === undefined) {
@@ -156,6 +157,7 @@ export function PublishingChannelsPage() {
         </p>
       </div>
 
+      <ChannelDeliveryPanel channels={(channelsQ.data ?? []).filter((row) => row.enabled).map((row) => row.channelType)} />
       {err ? (
         <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
           {err}

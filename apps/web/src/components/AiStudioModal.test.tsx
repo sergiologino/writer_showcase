@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { studioInvoke } from '../api/aiStudio'
+import { saveStudioModel } from '../api/aiModels'
 import { AiStudioModal } from './AiStudioModal'
 
 vi.mock('../api/aiStudio', () => ({ studioInvoke: vi.fn() }))
@@ -9,6 +10,7 @@ vi.mock('../api/aiStudio', () => ({ studioInvoke: vi.fn() }))
 describe('AiStudioModal', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
   })
   afterEach(() => vi.unstubAllGlobals())
 
@@ -30,6 +32,8 @@ describe('AiStudioModal', () => {
     })
     const onApply = vi.fn()
     const client = new QueryClient()
+    client.setQueryData(['me'], { user: { id: 7 } })
+    saveStudioModel(7, 'chat', 'chosen-text')
     render(<QueryClientProvider client={client}>
       <AiStudioModal open initialMode="text" onClose={vi.fn()} originalBody="Черновик" onApplyToArticle={onApply} />
     </QueryClientProvider>)
@@ -38,7 +42,7 @@ describe('AiStudioModal', () => {
     expect((screen.getByRole('textbox', { name: '2. Что сделать' }) as HTMLTextAreaElement).value).toContain('сохрани смысл')
     fireEvent.click(screen.getByRole('button', { name: 'Получить вариант текста' }))
     await waitFor(() => expect(studioInvoke).toHaveBeenCalledWith(expect.objectContaining({
-      requestType: 'chat', payload: expect.objectContaining({ messages: expect.any(Array) }),
+      requestType: 'chat', networkName: 'chosen-text', payload: expect.objectContaining({ messages: expect.any(Array) }),
     })))
     fireEvent.click(await screen.findByRole('button', { name: 'Готово — заменить текст поста' }))
     expect(onApply).toHaveBeenCalledWith('Улучшенный текст')

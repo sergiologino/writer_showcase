@@ -51,7 +51,7 @@ describe('local-first save in the editor', () => {
       </QueryClientProvider>,
     )
     fireEvent.change(screen.getByLabelText('Заголовок'), { target: { value: 'Локальная статья' } })
-    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сохранить черновик$/ }))
     await waitFor(() => expect(screen.getByText('Нет доступа к папке')).toBeInTheDocument())
     expect(createPost).not.toHaveBeenCalled()
   })
@@ -68,7 +68,7 @@ describe('local-first save in the editor', () => {
       </QueryClientProvider>,
     )
     fireEvent.change(screen.getByLabelText('Заголовок'), { target: { value: 'Сначала файл' } })
-    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сохранить черновик$/ }))
     await waitFor(() => expect(createPost).toHaveBeenCalledTimes(1))
     expect(vi.mocked(saveLocalPost).mock.invocationCallOrder[0])
       .toBeLessThan(vi.mocked(createPost).mock.invocationCallOrder[0])
@@ -104,7 +104,7 @@ describe('local-first save in the editor', () => {
     </QueryClientProvider>)
     expect(await screen.findByDisplayValue('Локальный текст')).toBeInTheDocument()
     expect(screen.getByText('Посмотреть серверную редакцию')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сохранить черновик$/ }))
     await waitFor(() => expect(confirm).toHaveBeenCalled())
     expect(updatePost).not.toHaveBeenCalled()
     expect(cacheServerPost).not.toHaveBeenCalled()
@@ -161,8 +161,7 @@ describe('local-first save in the editor', () => {
     fireEvent.change(screen.getByLabelText('Заголовок'), { target: { value: 'Материал' } })
     fireEvent.change(screen.getByLabelText('Текст статьи (Markdown)'), { target: { value: '## Из Markdown' } })
     const publishingPanel = screen.getByRole('complementary', { name: 'Настройки публикации' })
-    expect(within(publishingPanel).getByLabelText('Статус')).toHaveValue('DRAFT')
-    expect(within(publishingPanel).getByRole('button', { name: 'Сохранить' })).toBeInTheDocument()
+    expect(within(publishingPanel).getByRole('button', { name: 'Сохранить черновик' })).toBeInTheDocument()
     const preview = screen.getByRole('region', { name: 'Предпросмотр статьи' })
     expect(within(preview).getByRole('heading', { name: 'Из Markdown' })).toBeInTheDocument()
 
@@ -175,14 +174,14 @@ describe('local-first save in the editor', () => {
     fireEvent.change(htmlField, { target: { value: '<h2>Ручная версия</h2>' } })
     expect(within(preview).getByRole('heading', { name: 'Ручная версия' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: /^Сохранить$/ }))
+    fireEvent.click(screen.getByRole('button', { name: /^Сохранить черновик$/ }))
     await waitFor(() => expect(createPost).toHaveBeenCalledTimes(1))
     expect(vi.mocked(createPost).mock.calls[0][0]).toMatchObject({
       bodySource: '## Из Markdown', bodyHtml: '<h2>Ручная версия</h2>', status: 'DRAFT',
     })
   })
 
-  it('keeps status, visibility and scheduling as separate save settings', async () => {
+  it('schedules a post without publishing it immediately', async () => {
     vi.mocked(saveLocalPost).mockResolvedValue(undefined)
     vi.mocked(createPost).mockResolvedValue({ id: 19 } as Awaited<ReturnType<typeof createPost>>)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
@@ -195,16 +194,39 @@ describe('local-first save in the editor', () => {
     )
     const panel = screen.getByRole('complementary', { name: 'Настройки публикации' })
     fireEvent.change(screen.getByLabelText('Заголовок'), { target: { value: 'Закрытый материал' } })
-    fireEvent.change(within(panel).getByLabelText('Статус'), { target: { value: 'PUBLISHED' } })
-    fireEvent.change(within(panel).getByLabelText('Видимость'), { target: { value: 'PRIVATE' } })
     fireEvent.change(within(panel).getByLabelText(/Плановая публикация/), {
-      target: { value: '2026-10-20T12:30' },
+      target: { value: '2099-10-20T12:30' },
     })
-    fireEvent.click(within(panel).getByRole('button', { name: 'Сохранить' }))
+    fireEvent.click(within(panel).getByRole('button', { name: 'Запланировать' }))
     await waitFor(() => expect(createPost).toHaveBeenCalledTimes(1))
     expect(vi.mocked(createPost).mock.calls[0][0]).toMatchObject({
-      status: 'PUBLISHED', visibility: 'PRIVATE', scheduledPublishAt: expect.any(String),
+      status: 'SCHEDULED', visibility: 'PUBLIC', scheduledPublishAt: expect.any(String),
     })
+  })
+
+  it('writes the selected video locally before uploading it', async () => {
+    const clip = new File(['video'], 'clip.mp4', { type: 'video/mp4' })
+    vi.mocked(saveSelectedMedia).mockResolvedValue({
+      fileName: 'stored.mp4', mimeType: 'video/mp4', serverId: null, originalName: clip.name,
+    })
+    vi.mocked(uploadMedia).mockResolvedValue({
+      id: 12, type: 'VIDEO', sourceType: 'UPLOAD', mimeType: 'video/mp4', sizeBytes: clip.size,
+      altText: null, createdAt: '2026-12-08T10:00:00Z',
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/app/posts/new']}>
+        <Routes><Route path="/app/posts/new" element={<PostEditorPage />} /></Routes>
+      </MemoryRouter>
+    </QueryClientProvider>)
+
+    fireEvent.change(screen.getByLabelText('Файлы к материалу'), { target: { files: [clip] } })
+    expect(await screen.findByText('#12')).toBeInTheDocument()
+    expect(screen.getByText('clip.mp4')).toBeInTheDocument()
+    expect(saveSelectedMedia).toHaveBeenCalledWith(expect.any(String), clip)
+    expect(uploadMedia).toHaveBeenCalledWith(clip)
+    expect(vi.mocked(saveSelectedMedia).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(uploadMedia).mock.invocationCallOrder[0])
   })
 
   it('adds a generated image to local post media before uploading it', async () => {

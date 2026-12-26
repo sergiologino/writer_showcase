@@ -35,7 +35,7 @@ public interface ChannelOutboundLogRepository extends JpaRepository<ChannelOutbo
     @Query("""
             select l.post.id as postId, l.channelType as channelType
             from ChannelOutboundLogEntity l
-            where l.status = :failed
+            where (l.status = :failed or (l.status = :pending and l.requestedDeliveryAt is not null))
             and l.retryable = true
             and l.nextRetryAt is not null
             and l.nextRetryAt <= :now
@@ -43,6 +43,7 @@ public interface ChannelOutboundLogRepository extends JpaRepository<ChannelOutbo
             """)
     List<ChannelRetryJobRow> findDueRetries(
             @Param("failed") ChannelDeliveryStatus failed,
+            @Param("pending") ChannelDeliveryStatus pending,
             @Param("now") Instant now,
             Pageable pageable
     );

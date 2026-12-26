@@ -1,5 +1,8 @@
 package io.altacod.publisher.api;
 
+import io.altacod.publisher.channel.ChannelType;
+import io.altacod.publisher.api.PostService.DeliveryRequest;
+import java.util.List;
 import io.altacod.publisher.api.dto.PageResponse;
 import io.altacod.publisher.api.dto.PostPayload;
 import io.altacod.publisher.api.dto.PostResponse;
@@ -59,6 +62,25 @@ public class PostController {
     public PostResponse get(@ActiveWorkspace Long workspaceId, @PathVariable Long id) {
         return postService.get(workspaceId, id);
     }
+
+    @GetMapping("/channel-delivery/{channel}")
+    public PageResponse<PostService.DeliveryCandidate> channelCandidates(@ActiveWorkspace Long workspaceId,
+            @AuthenticationPrincipal SecurityUserPrincipal principal, @PathVariable ChannelType channel,
+            @PageableDefault(size = 20) Pageable pageable) {
+        return PageResponse.from(postService.channelCandidates(workspaceId, principal.getId(), channel, pageable));
+    }
+
+    @PostMapping("/channel-delivery/{channel}")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void requestChannelDelivery(@ActiveWorkspace Long workspaceId,
+            @AuthenticationPrincipal SecurityUserPrincipal principal, @PathVariable ChannelType channel,
+            @Valid @RequestBody DeliveryBatch batch) {
+        postService.requestChannelDelivery(workspaceId, principal.getId(), channel, batch.posts());
+    }
+
+    public record DeliveryBatch(
+            @jakarta.validation.constraints.NotEmpty @jakarta.validation.constraints.Size(max = 100)
+            List<@jakarta.validation.constraints.NotNull @Valid DeliveryRequest> posts) {}
 
     @PutMapping("/{id}")
     public PostResponse update(

@@ -193,7 +193,22 @@ export function PublicPostPage() {
       {post.media?.length ? (
         <div className="mx-auto max-w-[72ch] space-y-4">
           {post.media.map((m) =>
-            m.mimeType?.startsWith('image/') ? (
+            m.mimeType?.startsWith('video/') ? (
+              <figure key={m.id} className="space-y-2">
+                <video
+                  src={resolveApiUrl(m.url)}
+                  aria-label={m.caption || `Видео к статье «${post.title}»`}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  className="max-h-[36rem] w-full rounded-[var(--radius-control)]"
+                />
+                {m.caption ? (
+                  <figcaption className="text-center text-sm text-[var(--muted)]">{m.caption}</figcaption>
+                ) : null}
+                <a className="text-sm text-[var(--accent)] hover:underline" href={resolveApiUrl(m.url)}>Открыть видео</a>
+              </figure>
+            ) : m.mimeType?.startsWith('image/') ? (
               <figure key={m.id} className="space-y-2">
                 <img
                   src={resolveApiUrl(m.url)}

@@ -35,7 +35,8 @@ public class ChannelRetryScheduler {
     public void retryDue() {
         int batch = Math.max(1, deliveryProps.getRetryBatchSize());
         var page = PageRequest.of(0, batch);
-        var due = outboundLogRepository.findDueRetries(ChannelDeliveryStatus.FAILED, Instant.now(), page);
+        var due = outboundLogRepository.findDueRetries(ChannelDeliveryStatus.FAILED,
+                ChannelDeliveryStatus.PENDING, Instant.now(), page);
         for (ChannelRetryJobRow row : due) {
             try {
                 dispatchService.retryOne(row.getPostId(), row.getChannelType());

@@ -1,6 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { studioInvoke, type StudioAiRequest } from '../api/aiStudio'
+import { readStudioModel, type StudioModelType } from '../api/aiModels'
+import type { MeResponse } from '../api/types'
 import { extractAssistantText } from '../lib/aiOutputParse'
 
 export type StudioMode = 'text' | 'split' | 'image' | 'video'
@@ -60,7 +62,7 @@ function newIter(
   }
 }
 
-const MODES: { id: StudioMode; label: string; requestType: string }[] = [
+const MODES: { id: StudioMode; label: string; requestType: StudioModelType }[] = [
   { id: 'text', label: 'Текст', requestType: 'chat' },
   { id: 'split', label: 'Разбить на посты', requestType: 'chat' },
   { id: 'image', label: 'Иллюстрация', requestType: 'image_generation' },
@@ -196,17 +198,20 @@ export function AiStudioModal({
     setLastRaw(null)
     try {
       if (mode === 'image') await onEnsureImageStorage?.()
+      const requestType = mode === 'image' && refFile ? 'image_edit' : meta.requestType
+      const userId = qc.getQueryData<MeResponse>(['me'])?.user.id
+      const networkName = userId === undefined ? null : readStudioModel(userId, requestType) || null
       const body: StudioAiRequest = {
-        requestType: mode === 'image' && refFile ? 'image_edit' : meta.requestType,
+        requestType,
         payload: buildPayload(mode, originalBody, prompt, refFile, referenceAction),
         metadata: { 'publisher.studio.mode': mode },
         externalUserId: null,
-        networkName: null,
+        networkName,
         postId: postId ?? undefined,
       }
       const res = await studioInvoke(body)
       if (!res.ok) {
-        throw new Error(res.errorCode?.includes('No available network')
+        throw new Error(!networkName && requestType === 'image_edit' && res.errorCode?.includes('No available network')
           ? 'Для работы с референсом администратор должен подключить нейросеть для редактирования изображений.'
           : res.errorCode || 'Нейросеть не смогла выполнить запрос.')
       }
@@ -339,6 +344,9 @@ export function AiStudioModal({
                 />
               </label>
               <p className="text-xs text-[var(--muted)]">{MODE_HELP[mode]}</p>
+              {mode === 'text' ? <p className="text-xs text-[var(--muted)]">
+                Для свежей сводки добавьте текст актуальных источников. Доступ к веб-поиску зависит от настроек модели.
+              </p> : null}
               <p className="text-xs text-[var(--muted)]">{MODE_EXAMPLES[mode]}</p>
               {mode === 'image' && !canStoreImage ? (
                 <div className="rounded-lg border border-amber-500/40 bg-amber-50 p-3 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">

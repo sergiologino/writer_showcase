@@ -10,9 +10,30 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.time.Instant;
 import java.util.Optional;
 
 public interface PostRepository extends JpaRepository<PostEntity, Long> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select p from PostEntity p where p.id = :id")
+    Optional<PostEntity> findForDelivery(@Param("id") Long id);
+
+    List<PostEntity> findTop50ByStatusAndScheduledPublishAtLessThanEqualOrderByScheduledPublishAtAsc(
+            PostStatus status, Instant now);
+
+    @Query("""
+            select p from PostEntity p where p.workspace.id = :workspace and p.author.id = :author
+            and p.status = io.altacod.publisher.post.PostStatus.PUBLISHED
+            and p.visibility = io.altacod.publisher.post.PostVisibility.PUBLIC
+            and not exists (select l.id from io.altacod.publisher.channel.ChannelOutboundLogEntity l
+                where l.post = p and l.channelType = :channel
+                and (l.status = io.altacod.publisher.channel.ChannelDeliveryStatus.SENT
+                     or (l.requestedDeliveryAt is not null and l.nextRetryAt is not null)))
+            order by p.id desc
+            """)
+    Page<PostEntity> findChannelCandidates(@Param("workspace") Long workspace, @Param("author") Long author,
+            @Param("channel") io.altacod.publisher.channel.ChannelType channel, Pageable pageable);
 
     Optional<PostEntity> findByIdAndWorkspaceId(Long id, Long workspaceId);
 

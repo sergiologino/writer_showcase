@@ -9,7 +9,7 @@ import { channelShortName, deliveryStatusLabel, deliveryStatusTone } from '../li
 import { listLocalPosts, type LocalPost } from '../lib/localPosts'
 
 const statusLabel: Record<PostStatus, string> = {
-  DRAFT: 'Черновик', REVIEW: 'На review', PUBLISHED: 'Опубликован', ARCHIVED: 'Архив',
+  DRAFT: 'Черновик', REVIEW: 'На review', SCHEDULED: 'Запланирован', PUBLISHED: 'Опубликован', ARCHIVED: 'Архив',
 }
 const visibilityLabel: Record<PostVisibility, string> = {
   PUBLIC: 'Публичная', PRIVATE: 'Приватная', UNLISTED: 'По ссылке',
@@ -17,6 +17,7 @@ const visibilityLabel: Record<PostVisibility, string> = {
 const statusStyle: Record<PostStatus, string> = {
   DRAFT: 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--muted)]',
   REVIEW: 'border-[var(--warning)]/40 bg-[var(--warning)]/10 text-[var(--warning)]',
+  SCHEDULED: 'border-[var(--accent)]/40 text-[var(--accent)]',
   PUBLISHED: 'border-[var(--success)]/40 bg-[var(--success)]/10 text-[var(--success)]',
   ARCHIVED: 'border-[var(--border)] bg-[var(--surface-muted)] text-[var(--muted)]',
 }
@@ -47,6 +48,11 @@ function OutboundChips({ outbound }: { outbound: PostOutboundInfo[] }) {
           <li key={item.channelType} className={`max-w-full rounded-[var(--radius-control)] border px-2.5 py-1.5 ${toneClasses(deliveryStatusTone(item.deliveryStatus))}`}>
             <span className="font-medium">{channelShortName(item.channelType)}</span>
             <span className="ml-1 text-[var(--muted)]">· {deliveryStatusLabel(item.deliveryStatus)}</span>
+            {item.deliveryStatus === 'PENDING' && item.requestedDeliveryAt ? (
+              <time className="ml-2" dateTime={item.requestedDeliveryAt}>
+                {new Date(item.requestedDeliveryAt).toLocaleString('ru-RU')}
+              </time>
+            ) : null}
             {item.externalUrl && item.deliveryStatus === 'SENT' ? (
               <a className="ml-2 text-[var(--accent)] underline-offset-2 hover:underline" href={item.externalUrl} target="_blank" rel="noreferrer">Открыть</a>
             ) : null}
@@ -68,7 +74,8 @@ function OutboundChips({ outbound }: { outbound: PostOutboundInfo[] }) {
 }
 
 function PostCard({ post }: { post: PostResponse }) {
-  const date = formatDate(post.publishedAt ?? post.updatedAt)
+  const dateValue = post.status === 'SCHEDULED' ? post.scheduledPublishAt : post.publishedAt ?? post.updatedAt
+  const date = post.status === 'SCHEDULED' && dateValue ? new Date(dateValue).toLocaleString('ru-RU') : formatDate(dateValue)
   const mediaCount = post.media?.length ?? 0
   const summary = post.excerpt?.trim() || post.bodySource?.replace(/\s+/g, ' ').trim().slice(0, 200)
   return (
@@ -76,7 +83,7 @@ function PostCard({ post }: { post: PostResponse }) {
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className={`rounded-full border px-2.5 py-1 font-medium ${statusStyle[post.status]}`}>{statusLabel[post.status]}</span>
         <span className="ui-badge">{visibilityLabel[post.visibility]}</span>
-        {date ? <time className="text-[var(--muted)]" dateTime={post.publishedAt ?? post.updatedAt}>{date}</time> : null}
+        {date ? <time className="text-[var(--muted)]" dateTime={dateValue ?? undefined}>{date}</time> : null}
       </div>
       <h2 className="font-editorial mt-3 break-words text-lg font-semibold leading-snug sm:text-xl">
         <Link className="hover:text-[var(--accent)]" to={`/app/posts/${post.id}`}>{post.title || 'Без заголовка'}</Link>
@@ -188,6 +195,7 @@ export function FeedPage() {
               <option value="DRAFT">Черновики</option>
               <option value="PUBLISHED">Опубликованные</option>
               <option value="REVIEW">Review</option>
+              <option value="SCHEDULED">Запланированные</option>
               <option value="ARCHIVED">Архив</option>
             </select>
           </label>

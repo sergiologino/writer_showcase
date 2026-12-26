@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
 import {
-  changePostFolder, choosePostFolder, ensurePostFolderWriteAccess, folderPickerAvailable, postFolderStatus,
+  changePostFolder, choosePostFolder, ensurePostFolderWriteAccess, folderPickerAvailable, postFolderStatus, reconnectPostFolder,
 } from '../lib/localPosts'
 
 export function LocalFolderSettings() {
-  const [folder, setFolder] = useState<{ name: string | null; permission: PermissionState | null }>({ name: null, permission: null })
+  const [folder, setFolder] = useState<Awaited<ReturnType<typeof postFolderStatus>>>({ name: null, permission: null })
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -32,7 +32,7 @@ export function LocalFolderSettings() {
       <h2 className="text-lg font-semibold">Папка материалов</h2>
       <p className="text-sm text-[var(--muted)]">
         Здесь сохраняются текст и медиа всех материалов: выбранная папка / publisher / ID материала.
-        Выбор запоминается в этом браузере. После его перезапуска браузер может попросить подтвердить доступ снова.
+        Папка запоминается. Если браузер предлагает «Разрешать при каждом посещении», выберите этот вариант для постоянного доступа.
       </p>
       <p className="text-sm">{folder.name ? `Текущая папка: ${folder.name}/publisher` : 'Папка пока не выбрана'}</p>
       <div className="flex flex-wrap gap-2">
@@ -44,14 +44,20 @@ export function LocalFolderSettings() {
           </button>
         ) : (
           <>
-            {folder.permission !== 'granted' ? (
+            {folder.permission !== 'granted' && !folder.missing ? (
               <button type="button" disabled={busy}
                 className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-50"
                 onClick={() => void perform(async () => `Доступ к ${await ensurePostFolderWriteAccess()}/publisher восстановлен.`)}>
                 Восстановить доступ
               </button>
             ) : null}
-            <button type="button" disabled={busy || !folderPickerAvailable()}
+            {(folder.missing || folder.permission !== 'granted' || error) && <button type="button"
+              disabled={busy || !folderPickerAvailable()}
+              className="ui-button ui-button--secondary"
+              onClick={() => void perform(async () => `Папка ${await reconnectPostFolder()}/publisher подключена.`)}>
+              Указать расположение существующего архива
+            </button>}
+            {!folder.missing && <button type="button" disabled={busy || !folderPickerAvailable()}
               className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm disabled:opacity-50"
               onClick={() => void perform(async () => {
                 const result = await changePostFolder()
@@ -60,12 +66,12 @@ export function LocalFolderSettings() {
                   : `Материалы перенесены в ${result.name}/publisher.`
               })}>
               Сменить папку и перенести материалы
-            </button>
+            </button>}
           </>
         )}
       </div>
-      {folder.name && folder.permission !== 'granted' ? (
-        <p className="text-xs text-amber-700">Перед записью требуется восстановить доступ к сохранённой папке.</p>
+      {folder.missing ? (
+        <p className="text-xs text-amber-700">Сохранённая папка не найдена. Подключите диск или укажите, где находится архив.</p>
       ) : null}
       {message ? <p role="status" className="text-sm text-emerald-700">{message}</p> : null}
       {error ? <p role="alert" className="text-sm text-red-600">{error}</p> : null}

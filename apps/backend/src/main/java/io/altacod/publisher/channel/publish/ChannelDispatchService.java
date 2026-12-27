@@ -71,7 +71,6 @@ public class ChannelDispatchService {
     private static final String VK_API = "https://api.vk.com/method/wall.post";
     private static final String VK_GET = "https://api.vk.com/method/wall.getById";
     private static final String OK_API = "https://api.ok.ru/fb.do";
-    private static final String MAX_MESSAGES_API = "https://platform-api2.max.ru/messages";
 
     private final PostRepository postRepository;
     private final WorkspaceChannelRepository channelRepository;
@@ -81,6 +80,7 @@ public class ChannelDispatchService {
     private final PublisherChannelDeliveryProperties deliveryProps;
     private final ObjectMapper objectMapper;
     private final RestClient http;
+    private final RestClient maxHttp;
     private final PostMediaRepository postMediaRepository;
     private final MediaService mediaService;
     private final HttpIntegrationSocialClient integrationSocialClient;
@@ -96,7 +96,8 @@ public class ChannelDispatchService {
             PostMediaRepository postMediaRepository,
             MediaService mediaService,
             HttpIntegrationSocialClient integrationSocialClient,
-            @Qualifier(OutboundRestClientConfig.OUTBOUND_REST_CLIENT) RestClient outboundRestClient
+            @Qualifier(OutboundRestClientConfig.OUTBOUND_REST_CLIENT) RestClient outboundRestClient,
+            @Qualifier(OutboundRestClientConfig.MAX_REST_CLIENT) RestClient maxRestClient
     ) {
         this.postRepository = postRepository;
         this.channelRepository = channelRepository;
@@ -109,6 +110,7 @@ public class ChannelDispatchService {
         this.mediaService = mediaService;
         this.integrationSocialClient = integrationSocialClient;
         this.http = outboundRestClient;
+        this.maxHttp = maxRestClient;
     }
 
     @Transactional
@@ -624,14 +626,14 @@ public class ChannelDispatchService {
         // См. dev.max.ru: при false не генерируется превью ссылок (аналог «без сниппета» у Telegram).
         requestBody.put("disable_link_preview", false);
 
-        String uri = UriComponentsBuilder.fromUriString(MAX_MESSAGES_API)
+        String uri = UriComponentsBuilder.fromPath("/messages")
                 .queryParam("chat_id", chatId)
                 .build(true)
                 .toUriString();
         String authHeader = authorizationHeaderForMax(accessToken);
         String raw;
         try {
-            raw = http.post()
+            raw = maxHttp.post()
                     .uri(uri)
                     .header("Authorization", authHeader)
                     .contentType(MediaType.APPLICATION_JSON)

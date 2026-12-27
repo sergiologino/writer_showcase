@@ -13,6 +13,7 @@ apps/web/.vite/
 .env.local
 .env.*.local
 *.pem
+!/apps/backend/src/main/resources/max-russian-trusted-root.pem
 client_secret_*.json
 
 # IDE / OS

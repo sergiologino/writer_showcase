@@ -6,6 +6,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -35,8 +36,25 @@ class MaxMessengerHttpContractTest {
                         {"message":{"body":{"mid":"mid.example"},"url":"https://max.ru/example"}}""",
                         MediaType.APPLICATION_JSON));
 
-        assertThat(client.send(config(), "hello"))
+        assertThat(client.send(config(), "hello", List.of()))
                 .isEqualTo(new MaxChannelClient.Message("mid.example", "https://max.ru/example"));
+        server.verify();
+    }
+
+    @Test
+    void sendsPhotosAsNativeAttachmentsInArticleOrder() throws Exception {
+        String first = "https://myposts.pro/api/public/w/author/media/9/file";
+        String second = "https://myposts.pro/api/public/w/author/media/3/file";
+        server.expect(requestTo(BASE + "/messages?chat_id=-123456789012"))
+                .andExpect(method(POST))
+                .andExpect(content().json("""
+                        {"text":"hello","attachments":[
+                          {"type":"image","payload":{"url":"%s"}},
+                          {"type":"image","payload":{"url":"%s"}}
+                        ]}""".formatted(first, second), true))
+                .andRespond(withSuccess("{\"message\":{\"body\":{\"mid\":\"mid.example\"}}}", MediaType.APPLICATION_JSON));
+
+        assertThat(client.send(config(), "hello", List.of(first, second)).id()).isEqualTo("mid.example");
         server.verify();
     }
 
@@ -49,7 +67,7 @@ class MaxMessengerHttpContractTest {
                 .andExpect(header("Authorization", "test-token"))
                 .andRespond(withStatus(HttpStatus.NOT_FOUND));
 
-        assertThatThrownBy(() -> client.send(config(), "hello"))
+        assertThatThrownBy(() -> client.send(config(), "hello", List.of()))
                 .isInstanceOf(MaxChannelClient.SetupException.class)
                 .hasMessageContaining("чат или канал (HTTP 404)")
                 .hasMessageNotContaining("test-token");

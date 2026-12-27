@@ -9,6 +9,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 
 import java.util.Map;
+import java.util.List;
 import java.util.stream.StreamSupport;
 
 @Component
@@ -34,15 +35,21 @@ public class MaxChannelClient {
         return new Destination(bot.path("name").asText(""), chat.path("title").asText(""), Long.toString(target.chatId()));
     }
 
-    Message send(JsonNode config, String text) {
+    Message send(JsonNode config, String text, List<String> imageUrls) {
         var target = target(config);
+        var attachments = imageUrls.stream()
+                .map(url -> Map.of("type", "image", "payload", Map.of("url", url)))
+                .toList();
+        Map<String, ?> body = attachments.isEmpty()
+                ? Map.of("text", text)
+                : Map.of("text", text, "attachments", attachments);
         JsonNode result;
         try {
             result = http.post()
                     .uri(builder -> builder.path("/messages").queryParam("chat_id", target.chatId()).build())
                     .header("Authorization", target.token())
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(Map.of("text", text))
+                    .body(body)
                     .retrieve().body(JsonNode.class);
         } catch (RestClientResponseException failure) {
             if (failure.getStatusCode().value() == 404) {

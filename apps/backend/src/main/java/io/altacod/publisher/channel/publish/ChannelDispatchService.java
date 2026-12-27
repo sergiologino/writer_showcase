@@ -607,11 +607,34 @@ public class ChannelDispatchService {
         }
         try {
             var result = max.send(objectMapper.readTree(ch.getConfigJson()),
-                    truncatePlain(buildChannelMessage(post), MAX_MESSENGER_TEXT_LEN));
+                    truncatePlain(buildChannelMessage(post), MAX_MESSENGER_TEXT_LEN), maxImageUrls(post));
             upsertSuccess(post, ChannelType.MAX, now, result.id(), result.url());
         } catch (RestClientException e) {
             throw new IllegalStateException("MAX HTTP: " + describeMaxNetworkFailure(e), e);
         }
+    }
+
+    private List<String> maxImageUrls(PostEntity post) {
+        var images = postMediaRepository.findByPostIdOrderBySortOrderAsc(post.getId()).stream()
+                .map(PostMediaEntity::getMediaAsset)
+                .filter(asset -> asset.getMimeType() != null
+                        && asset.getMimeType().toLowerCase(Locale.ROOT).startsWith("image/"))
+                .limit(12)
+                .toList();
+        if (images.isEmpty()) return List.of();
+        if (!publicSite.hasBaseUrl()) {
+            throw new MaxChannelClient.SetupException("Для отправки изображений в МАКС задайте публичный адрес Publisher.");
+        }
+        String base = publicSite.getBaseUrl().replaceAll("/+$", "");
+        var uri = java.net.URI.create(base);
+        if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null) {
+            throw new MaxChannelClient.SetupException("Для отправки изображений в МАКС нужен публичный HTTPS-адрес Publisher.");
+        }
+        return images.stream().map(asset -> UriComponentsBuilder.fromUriString(base)
+                .pathSegment("api", "public", "w", post.getWorkspace().getSlug(),
+                        "media", asset.getId().toString(),
+                        "image/webp".equalsIgnoreCase(asset.getMimeType()) ? "max.png" : "file")
+                .build().encode().toUriString()).toList();
     }
 
     private static String describeMaxNetworkFailure(RestClientException e) {

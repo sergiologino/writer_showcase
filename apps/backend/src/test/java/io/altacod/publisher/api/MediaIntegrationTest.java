@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import java.util.List;
+import java.util.Base64;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -40,7 +41,7 @@ class MediaIntegrationTest {
     private ObjectMapper objectMapper;
 
     @ParameterizedTest
-    @CsvSource({"pixel.png,image/png,IMAGE", "clip.mp4,video/mp4,VIDEO"})
+    @CsvSource({"pixel.png,image/png,IMAGE", "clip.mp4,video/mp4,VIDEO", "pixel.webp,image/webp,IMAGE"})
     void uploadAttachAndPublicFile(String filename, String mimeType, String mediaType) throws Exception {
         String email = "media-" + System.nanoTime() + "@example.com";
 
@@ -69,12 +70,15 @@ class MediaIntegrationTest {
         long workspaceId = ws.get("id").asLong();
         String workspaceSlug = ws.get("slug").asText();
 
+        byte[] bytes = mimeType.equals("image/webp")
+                ? Base64.getDecoder().decode("UklGRjgAAABXRUJQVlA4ICwAAADwAQCdASoCAAMAAUAmJaACdLoB+AAETAAA/vAb3/8btxhvwXf770BvAwAAAA==")
+                : new byte[]{ (byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a };
         MvcResult up = mockMvc.perform(multipart("/api/media")
                         .file(new MockMultipartFile(
                                 "file",
                                 filename,
                                 mimeType,
-                                new byte[]{ (byte) 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a }
+                                bytes
                         ))
                         .header("Authorization", "Bearer " + token)
                         .header("X-Workspace-Id", String.valueOf(workspaceId)))
@@ -84,6 +88,10 @@ class MediaIntegrationTest {
                 .andReturn();
 
         long mediaId = objectMapper.readTree(up.getResponse().getContentAsString()).get("id").asLong();
+        String maxImageUrl = "/api/public/w/" + workspaceSlug + "/media/" + mediaId + "/max.png";
+        if (mimeType.equals("image/webp")) {
+            mockMvc.perform(get(maxImageUrl)).andExpect(status().isNotFound());
+        }
 
         PostPayload published = new PostPayload(
                 "With media",
@@ -121,6 +129,14 @@ class MediaIntegrationTest {
                 .andExpect(header().string("Content-Type", mimeType))
                 .andExpect(r -> assertThat(r.getResponse().getContentAsByteArray().length).isPositive());
 
+        if (mimeType.equals("image/webp")) {
+            var png = mockMvc.perform(get(maxImageUrl)).andExpect(status().isOk())
+                    .andExpect(header().string("Content-Type", "image/png"))
+                    .andReturn().getResponse().getContentAsByteArray();
+            var image = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(png));
+            assertThat(image.getWidth()).isEqualTo(2);
+            assertThat(image.getHeight()).isEqualTo(3);
+        }
         if (mimeType.startsWith("video/")) {
             mockMvc.perform(get("/api/public/w/" + workspaceSlug + "/media/" + mediaId + "/file")
                             .header("Range", "bytes=0-3"))

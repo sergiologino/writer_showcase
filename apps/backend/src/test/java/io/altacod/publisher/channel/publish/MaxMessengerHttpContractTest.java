@@ -1,55 +1,88 @@
 package io.altacod.publisher.channel.publish;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
-import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.RestClient;
 
-import static org.hamcrest.Matchers.containsString;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.http.HttpMethod.GET;
+import static org.springframework.http.HttpMethod.POST;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.method;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
+import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
 
-/**
- * Проверяет формат исходящего запроса к MAX Bot API (без полного контекста Spring).
- */
 class MaxMessengerHttpContractTest {
+    private static final String BASE = "https://platform-api2.max.ru";
+    private final RestClient.Builder builder = RestClient.builder().baseUrl(BASE);
+    private final MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+    private final MaxChannelClient client = new MaxChannelClient(builder.build());
+    private final ObjectMapper json = new ObjectMapper();
 
     @Test
-    void postMessageUsesRawTokenAndJsonBody() throws Exception {
-        RestClient.Builder builder = RestClient.builder().baseUrl("https://platform-api2.max.ru");
-        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
-        String responseJson = """
-                {"message":{"id":424242,"chat_id":1}}
-                """;
-        ObjectMapper objectMapper = new ObjectMapper();
-        ObjectNode body = objectMapper.createObjectNode();
-        body.put("text", "hello");
-        body.put("disable_link_preview", false);
-        String bodyStr = objectMapper.writeValueAsString(body);
+    void sendsToSignedChatIdAndReadsMessageIdFromBody() throws Exception {
+        server.expect(requestTo(BASE + "/messages?chat_id=-123456789012"))
+                .andExpect(method(POST))
+                .andExpect(header("Authorization", "test-token"))
+                .andExpect(content().json("{\"text\":\"hello\"}"))
+                .andRespond(withSuccess("""
+                        {"message":{"body":{"mid":"mid.example"},"url":"https://max.ru/example"}}""",
+                        MediaType.APPLICATION_JSON));
 
-        server.expect(requestTo("https://platform-api2.max.ru/messages?chat_id=1"))
-                .andExpect(method(HttpMethod.POST))
-                .andExpect(header("Authorization", "test-token-xyz"))
-                .andExpect(content().string(containsString("\"text\":\"hello\"")))
-                .andExpect(content().string(containsString("\"disable_link_preview\":false")))
-                .andRespond(withSuccess(responseJson, MediaType.APPLICATION_JSON));
-
-        RestClient client = builder.build();
-        String raw = client.post()
-                .uri("/messages?chat_id=1")
-                .header("Authorization", ChannelDispatchService.authorizationHeaderForMax(" Bearer test-token-xyz "))
-                .contentType(MediaType.APPLICATION_JSON)
-                .body(bodyStr)
-                .retrieve()
-                .body(String.class);
-
+        assertThat(client.send(config(), "hello"))
+                .isEqualTo(new MaxChannelClient.Message("mid.example", "https://max.ru/example"));
         server.verify();
-        org.junit.jupiter.api.Assertions.assertTrue(raw.contains("424242"));
+    }
+
+    @Test
+    void diagnosesNotFoundUsingTheActualChatAndBot() throws Exception {
+        server.expect(requestTo(BASE + "/messages?chat_id=-123456789012"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND));
+        expectGet("/me", "{\"name\":\"Publisher bot\"}");
+        server.expect(requestTo(BASE + "/chats/-123456789012"))
+                .andExpect(header("Authorization", "test-token"))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND));
+
+        assertThatThrownBy(() -> client.send(config(), "hello"))
+                .isInstanceOf(MaxChannelClient.SetupException.class)
+                .hasMessageContaining("чат или канал (HTTP 404)")
+                .hasMessageNotContaining("test-token");
+        server.verify();
+    }
+
+    @Test
+    void reportsMissingWritePermissionWithoutPosting() throws Exception {
+        expectGet("/me", "{\"name\":\"Publisher bot\"}");
+        expectGet("/chats/-123456789012", "{\"type\":\"channel\",\"title\":\"News\"}");
+        expectGet("/chats/-123456789012/members/me", "{\"permissions\":[\"read_all_messages\"]}");
+        assertThatThrownBy(() -> client.check(config()))
+                .isInstanceOf(MaxChannelClient.SetupException.class)
+                .hasMessageContaining("write");
+        server.verify();
+    }
+
+    @Test
+    void rejectsPastedLinksInsteadOfExtractingUnrelatedDigits() {
+        assertThatThrownBy(() -> client.check(json.createObjectNode()
+                .put("accessToken", "test-token").put("chatId", "https://max.ru/news2026")))
+                .isInstanceOf(MaxChannelClient.SetupException.class)
+                .hasMessageContaining("числовой Chat ID");
+        server.verify();
+    }
+
+    private void expectGet(String path, String response) {
+        server.expect(requestTo(BASE + path)).andExpect(method(GET))
+                .andExpect(header("Authorization", "test-token"))
+                .andRespond(withSuccess(response, MediaType.APPLICATION_JSON));
+    }
+
+    private com.fasterxml.jackson.databind.JsonNode config() {
+        return json.createObjectNode().put("accessToken", " Bearer test-token ").put("chatId", "-123456789012");
     }
 }

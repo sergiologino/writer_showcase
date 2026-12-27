@@ -10,6 +10,7 @@ import io.altacod.publisher.api.dto.ChannelUpsertPayload;
 import io.altacod.publisher.channel.ChannelType;
 import io.altacod.publisher.channel.WorkspaceChannelEntity;
 import io.altacod.publisher.channel.WorkspaceChannelRepository;
+import io.altacod.publisher.channel.publish.MaxChannelClient;
 import io.altacod.publisher.workspace.WorkspaceRepository;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -26,15 +27,31 @@ public class ChannelService {
     private final WorkspaceChannelRepository channelRepository;
     private final WorkspaceRepository workspaceRepository;
     private final ObjectMapper objectMapper;
+    private final MaxChannelClient max;
 
     public ChannelService(
             WorkspaceChannelRepository channelRepository,
             WorkspaceRepository workspaceRepository,
-            ObjectMapper objectMapper
+            ObjectMapper objectMapper,
+            MaxChannelClient max
     ) {
         this.channelRepository = channelRepository;
         this.workspaceRepository = workspaceRepository;
         this.objectMapper = objectMapper;
+        this.max = max;
+    }
+
+    public MaxChannelClient.Destination checkMax(Long workspaceId, ChannelUpsertPayload payload) {
+        var previous = channelRepository.findByWorkspaceIdAndChannelType(workspaceId, ChannelType.MAX)
+                .map(WorkspaceChannelEntity::getConfigJson).orElse("{}");
+        String merged = mergeConfigJson(previous, payload.configJson());
+        try {
+            return max.check(objectMapper.readTree(merged));
+        } catch (MaxChannelClient.SetupException failure) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, failure.getMessage());
+        } catch (Exception failure) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Не удалось проверить подключение к API МАКС.");
+        }
     }
 
     @Transactional(readOnly = true)

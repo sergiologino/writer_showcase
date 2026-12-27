@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { ApiError } from '../api/client'
+import { ApiError, apiFetch } from '../api/client'
 import { fetchWorkspaceChannels, upsertWorkspaceChannel } from '../api/channels'
 import type { ChannelType } from '../api/types'
 import { Seo } from '../components/Seo'
@@ -131,6 +131,15 @@ export function PublishingChannelsPage() {
   })
 
   const err = save.error instanceof ApiError ? save.error.message : save.error ? 'Ошибка сохранения' : null
+  const maxCheck = useMutation({
+    mutationFn: () => apiFetch<{ botName: string; chatTitle: string; chatId: string }>('/api/channels/MAX/check', {
+      method: 'POST',
+      body: JSON.stringify({
+        enabled: maxEnabled,
+        configJson: JSON.stringify({ accessToken: maxAccessToken.trim(), chatId: maxChatId.trim() }),
+      }),
+    }),
+  })
 
   return (
     <div className="space-y-10">
@@ -611,15 +620,14 @@ export function PublishingChannelsPage() {
               ).
             </li>
             <li>
-              Убедитесь, что бот может писать в нужный <strong>чат</strong> (группа, канал или чат) — бот обычно
-              должен быть участником с правом отправки сообщений.
+              Добавьте того же бота в нужный чат. Для канала назначьте его администратором с правом публикации постов.
             </li>
             <li>
-              Узнайте <strong>числовой id чата</strong> (chat_id), в который бот публикует объявления. Его передают в
-              Bot API в параметре <code className="rounded bg-[var(--bg)] px-1">chat_id</code> (потребуется для поля
-              ниже; часто id виден в событиях webhook при первом сообщении).
+              Скопируйте <a className="underline" href="https://dev.max.ru/docs-api/methods/GET/chats"
+                target="_blank" rel="noreferrer">числовой chat_id из события МАКС</a>, например `bot_added`.
+              Если ID отрицательный, сохраните знак минус.
             </li>
-            <li>Сохраните токен и id чата здесь, включите канал — при публикации поста в блог текст уйдёт в этот чат.</li>
+            <li>Нажмите «Проверить подключение», убедитесь, что найден нужный чат, затем сохраните настройки и включите канал.</li>
           </ol>
         </details>
 
@@ -644,7 +652,7 @@ export function PublishingChannelsPage() {
               autoComplete="off"
               className="mt-1 w-full max-w-md rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-sm"
               value={maxAccessToken}
-              onChange={(e) => setMaxAccessToken(e.target.value)}
+              onChange={(e) => { setMaxAccessToken(e.target.value); maxCheck.reset() }}
               placeholder="Оставьте пустым, если уже сохранён"
             />
           </label>
@@ -653,8 +661,8 @@ export function PublishingChannelsPage() {
             <input
               className="mt-1 w-full max-w-md rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-2 font-mono text-sm"
               value={maxChatId}
-              onChange={(e) => setMaxChatId(e.target.value.replace(/[^\d-]/g, ''))}
-              placeholder="Число из MAX Bot API"
+              onChange={(e) => { setMaxChatId(e.target.value); maxCheck.reset() }}
+              placeholder="Числовой chat_id из события МАКС"
             />
           </label>
           <button
@@ -675,6 +683,14 @@ export function PublishingChannelsPage() {
           >
             {save.isPending ? 'Сохранение…' : 'Сохранить МАКС'}
           </button>
+          <button type="button" className="ui-button ui-button--secondary ml-2"
+            disabled={maxCheck.isPending || save.isPending} onClick={() => maxCheck.mutate()}>
+            {maxCheck.isPending ? 'Проверяем…' : 'Проверить подключение'}
+          </button>
+          {maxCheck.isError && <p role="alert" className="text-sm text-[var(--danger)]">{maxCheck.error.message}</p>}
+          {maxCheck.data && <p role="status" className="text-sm">
+            Бот {maxCheck.data.botName || 'МАКС'} имеет доступ к чату {maxCheck.data.chatTitle || maxCheck.data.chatId}.
+          </p>}
         </div>
       </section>
 

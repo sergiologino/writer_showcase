@@ -80,7 +80,7 @@ public class ChannelDispatchService {
     private final PublisherChannelDeliveryProperties deliveryProps;
     private final ObjectMapper objectMapper;
     private final RestClient http;
-    private final RestClient maxHttp;
+    private final MaxChannelClient max;
     private final PostMediaRepository postMediaRepository;
     private final MediaService mediaService;
     private final HttpIntegrationSocialClient integrationSocialClient;
@@ -97,7 +97,7 @@ public class ChannelDispatchService {
             MediaService mediaService,
             HttpIntegrationSocialClient integrationSocialClient,
             @Qualifier(OutboundRestClientConfig.OUTBOUND_REST_CLIENT) RestClient outboundRestClient,
-            @Qualifier(OutboundRestClientConfig.MAX_REST_CLIENT) RestClient maxRestClient
+            MaxChannelClient max
     ) {
         this.postRepository = postRepository;
         this.channelRepository = channelRepository;
@@ -110,7 +110,7 @@ public class ChannelDispatchService {
         this.mediaService = mediaService;
         this.integrationSocialClient = integrationSocialClient;
         this.http = outboundRestClient;
-        this.maxHttp = maxRestClient;
+        this.max = max;
     }
 
     @Transactional
@@ -158,7 +158,9 @@ public class ChannelDispatchService {
                         ChannelErrorSanitizer.sanitizeThrowableChainForLog(e)
                 );
                 String errMsg = userFacingErrorMessage(e);
-                if (isModerationRejection(errMsg)) {
+                if (e instanceof MaxChannelClient.SetupException) {
+                    recordFailureTerminal(post, ch.getChannelType(), errMsg, now);
+                } else if (isModerationRejection(errMsg)) {
                     recordModerationRejected(post, ch.getChannelType(), errMsg, now);
                 } else {
                     recordFailureRetryable(post, ch.getChannelType(), errMsg, now);
@@ -221,7 +223,9 @@ public class ChannelDispatchService {
                     ChannelErrorSanitizer.sanitizeThrowableChainForLog(e)
             );
             String errMsg = userFacingErrorMessage(e);
-            if (isModerationRejection(errMsg)) {
+            if (e instanceof MaxChannelClient.SetupException) {
+                recordFailureTerminal(post, type, errMsg, now);
+            } else if (isModerationRejection(errMsg)) {
                 recordModerationRejected(post, type, errMsg, now);
             } else {
                 recordFailureRetryable(post, type, errMsg, now);
@@ -601,68 +605,13 @@ public class ChannelDispatchService {
         if (shouldSkipDelivery(existing, now)) {
             return;
         }
-        JsonNode cfg = objectMapper.readTree(ch.getConfigJson());
-        String accessToken = text(cfg, "accessToken");
-        String chatIdRaw = text(cfg, "chatId");
-        if (accessToken == null || accessToken.isBlank() || chatIdRaw == null || chatIdRaw.isBlank()) {
-            recordFailureTerminal(
-                    post,
-                    ChannelType.MAX,
-                    "Missing accessToken or chatId in channel config",
-                    now
-            );
-            return;
-        }
-        long chatId;
         try {
-            chatId = Long.parseLong(chatIdRaw.trim());
-        } catch (NumberFormatException e) {
-            recordFailureTerminal(post, ChannelType.MAX, "Invalid chatId (expected integer)", now);
-            return;
-        }
-        String message = truncatePlain(buildChannelMessage(post), MAX_MESSENGER_TEXT_LEN);
-        ObjectNode requestBody = objectMapper.createObjectNode();
-        requestBody.put("text", message);
-        // См. dev.max.ru: при false не генерируется превью ссылок (аналог «без сниппета» у Telegram).
-        requestBody.put("disable_link_preview", false);
-
-        String uri = UriComponentsBuilder.fromPath("/messages")
-                .queryParam("chat_id", chatId)
-                .build(true)
-                .toUriString();
-        String authHeader = authorizationHeaderForMax(accessToken);
-        String raw;
-        try {
-            raw = maxHttp.post()
-                    .uri(uri)
-                    .header("Authorization", authHeader)
-                    .contentType(MediaType.APPLICATION_JSON)
-                    .body(objectMapper.writeValueAsString(requestBody))
-                    .retrieve()
-                    .body(String.class);
-        } catch (RestClientResponseException e) {
-            String body = e.getResponseBodyAsString();
-            throw new IllegalStateException(
-                    "MAX API: HTTP " + e.getStatusCode().value() + " " + truncateError(body), e
-            );
+            var result = max.send(objectMapper.readTree(ch.getConfigJson()),
+                    truncatePlain(buildChannelMessage(post), MAX_MESSENGER_TEXT_LEN));
+            upsertSuccess(post, ChannelType.MAX, now, result.id(), result.url());
         } catch (RestClientException e) {
-            String detail = describeMaxNetworkFailure(e);
-            throw new IllegalStateException("MAX HTTP: " + detail, e);
+            throw new IllegalStateException("MAX HTTP: " + describeMaxNetworkFailure(e), e);
         }
-        JsonNode root = objectMapper.readTree(raw == null ? "{}" : raw);
-        if (root.has("error")) {
-            throw new IllegalStateException("MAX API: " + truncateError(root.path("error").toString()));
-        }
-        if (!root.path("message").isObject()) {
-            throw new IllegalStateException("MAX API: missing message in response: " + truncateError(raw));
-        }
-        long mid = root.path("message").path("id").asLong(0L);
-        String extId = mid > 0 ? Long.toString(mid) : null;
-        upsertSuccess(post, ChannelType.MAX, now, extId, null);
-    }
-
-    static String authorizationHeaderForMax(String accessToken) {
-        return accessToken.trim().replaceFirst("(?i)^bearer\\s+", "").trim();
     }
 
     private static String describeMaxNetworkFailure(RestClientException e) {
